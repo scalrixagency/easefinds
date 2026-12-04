@@ -1,4 +1,4 @@
-import { AlertCircle, CheckCircle2, RefreshCw, Search } from 'lucide-react';
+import { AlertCircle, CheckCircle2, RefreshCw, Search, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { formatPkr } from '../../data/product';
 import { supabaseClient } from '../../lib/supabaseClient';
@@ -69,6 +69,7 @@ export function OrdersView() {
   const [error, setError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const [searchQ, setSearchQ] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -158,6 +159,45 @@ export function OrdersView() {
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update status.');
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
+  const handleDeleteOrder = async (orderId: string) => {
+    const target = orders.find((o) => o.id === orderId);
+    setUpdatingId(orderId);
+    setStatusMessage(null);
+    setError(null);
+    try {
+      try {
+        await adminFetch<{ deleted: boolean }>(`/api/admin/orders/${orderId}`, {
+          method: 'DELETE',
+        });
+      } catch (apiErr) {
+        const msg = apiErr instanceof Error ? apiErr.message : '';
+        if (
+          (msg.startsWith('Unexpected server response') || msg.includes('Failed to fetch')) &&
+          supabaseClient
+        ) {
+          const { error: sbErr } = await supabaseClient
+            .from('orders')
+            .delete()
+            .eq('id', orderId);
+          if (sbErr) throw new Error(sbErr.message);
+        } else {
+          throw apiErr;
+        }
+      }
+
+      setOrders((prev) => prev.filter((row) => row.id !== orderId));
+      setTotalCount((prev) => Math.max(0, prev - 1));
+      setConfirmDeleteId(null);
+      setStatusMessage(
+        `Order ${target?.order_number || orderId} deleted permanently.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete order.');
     } finally {
       setUpdatingId(null);
     }
@@ -267,6 +307,7 @@ export function OrdersView() {
                   <th className="py-3 px-4 text-right whitespace-nowrap">Total Amount</th>
                   <th className="py-3 px-4 whitespace-nowrap">Order Date</th>
                   <th className="py-3 px-4 whitespace-nowrap">Status</th>
+                  <th className="py-3 px-4 whitespace-nowrap text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E5E7EB]">
@@ -324,6 +365,38 @@ export function OrdersView() {
                           ))}
                         </select>
                       </div>
+                    </td>
+                    <td className="py-3.5 px-4 whitespace-nowrap align-top text-right">
+                      {confirmDeleteId === order.id ? (
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={updatingId === order.id}
+                            onClick={() => void handleDeleteOrder(order.id)}
+                            className="h-8 px-2.5 rounded bg-[#B91C1C] hover:bg-[#991B1B] disabled:opacity-50 text-white text-xs font-semibold transition-colors cursor-pointer"
+                          >
+                            Confirm Delete
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="h-8 px-2 rounded border border-[#E5E7EB] text-xs text-[#64748B] hover:text-[#07234B] cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={updatingId === order.id}
+                          onClick={() => setConfirmDeleteId(order.id)}
+                          aria-label={`Delete order ${order.order_number}`}
+                          className="h-8 px-2.5 rounded border border-red-200 bg-red-50/50 hover:bg-red-50 disabled:opacity-50 text-[#B91C1C] text-xs font-medium inline-flex items-center gap-1 transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Delete</span>
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}

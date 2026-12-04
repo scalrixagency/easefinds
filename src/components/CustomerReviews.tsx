@@ -1,5 +1,7 @@
 import { CheckCircle2, MapPin, Star } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+import { isOrderDeploymentAllowed } from '../lib/deploymentGuard';
+import { supabaseClient } from '../lib/supabaseClient';
 import type { CustomerReviewItem } from '../types/store';
 
 export const RATINGS_STORAGE_KEY = 'easefinds_product_ratings_v1';
@@ -72,7 +74,28 @@ export function saveStoredReviews(reviews: CustomerReviewItem[]): void {
 }
 
 interface CustomerReviewsProps {
-  onSubmitRating: (rating: number) => void;
+  onSubmitRating: (rating: number) => void | Promise<void>;
+}
+
+interface ReviewDbRow {
+  id: string;
+  customer_name: string;
+  city?: string | null;
+  comment: string;
+  status: CustomerReviewItem['status'];
+  created_at: string;
+}
+
+function mapSupabaseReviewRow(row: ReviewDbRow): CustomerReviewItem {
+  return {
+    id: row.id,
+    name: row.customer_name,
+    city: row.city?.trim() || undefined,
+    rating: 0,
+    comment: row.comment,
+    status: row.status,
+    createdAtIso: row.created_at,
+  };
 }
 
 export function CustomerReviews({ onSubmitRating }: CustomerReviewsProps) {
@@ -86,27 +109,79 @@ export function CustomerReviews({ onSubmitRating }: CustomerReviewsProps) {
   const [reviewForm, setReviewForm] = useState<ReviewFormState>(INITIAL_REVIEW_FORM);
   const [reviewErrors, setReviewErrors] = useState<ReviewFormErrors>({});
   const [reviewSubmittedNotice, setReviewSubmittedNotice] = useState(false);
+  const [reviewSubmitError, setReviewSubmitError] = useState<string | null>(null);
+  const [isSubmittingReview, setIsSubmittingReview] = useState(false);
   const [approvedReviews, setApprovedReviews] = useState<CustomerReviewItem[]>(() =>
     loadStoredReviews().filter((item) => item.status === 'approved')
   );
 
-  const refreshApprovedReviews = useCallback(() => {
-    setApprovedReviews(
-      loadStoredReviews().filter((item) => item.status === 'approved')
-    );
+  const refreshApprovedReviews = useCallback(async () => {
+    const localApproved = loadStoredReviews().filter((item) => item.status === 'approved');
+
+    if (!isOrderDeploymentAllowed()) {
+      setApprovedReviews(localApproved);
+      return;
+    }
+
+    try {
+      const res = await fetch('/api/reviews');
+      const ct = res.headers.get('content-type') || '';
+      if (res.ok && ct.includes('application/json')) {
+        const data = (await res.json()) as { reviews?: CustomerReviewItem[] };
+        if (Array.isArray(data.reviews)) {
+          setApprovedReviews(data.reviews.filter((item) => item.status === 'approved'));
+          return;
+        }
+      }
+      if (!ct.includes('application/json') && supabaseClient) {
+        const { data, error } = await supabaseClient
+          .from('reviews')
+          .select('id, customer_name, city, comment, status, created_at')
+          .eq('status', 'approved')
+          .order('created_at', { ascending: false })
+          .limit(200);
+        if (!error && Array.isArray(data)) {
+          setApprovedReviews((data as ReviewDbRow[]).map(mapSupabaseReviewRow));
+          return;
+        }
+      }
+    } catch {
+      if (supabaseClient) {
+        try {
+          const { data, error } = await supabaseClient
+            .from('reviews')
+            .select('id, customer_name, city, comment, status, created_at')
+            .eq('status', 'approved')
+            .order('created_at', { ascending: false })
+            .limit(200);
+          if (!error && Array.isArray(data)) {
+            setApprovedReviews((data as ReviewDbRow[]).map(mapSupabaseReviewRow));
+            return;
+          }
+        } catch {
+          // Fall back to locally cached approved reviews cleanly
+        }
+      }
+    }
+
+    setApprovedReviews(localApproved);
   }, []);
 
   useEffect(() => {
+    void refreshApprovedReviews();
     const handleStorage = (e: StorageEvent) => {
       if (e.key === REVIEWS_STORAGE_KEY) {
-        refreshApprovedReviews();
+        void refreshApprovedReviews();
       }
     };
+    const handleFocus = () => {
+      void refreshApprovedReviews();
+    };
     window.addEventListener('storage', handleStorage);
-    window.addEventListener('focus', refreshApprovedReviews);
+    window.addEventListener('focus', handleFocus);
     return () => {
       window.removeEventListener('storage', handleStorage);
-      window.removeEventListener('focus', refreshApprovedReviews);
+      window.removeEventListener('focus', handleFocus);
     };
   }, [refreshApprovedReviews]);
 
@@ -121,19 +196,21 @@ export function CustomerReviews({ onSubmitRating }: CustomerReviewsProps) {
       return;
     }
 
-    onSubmitRating(selectedRating);
+    void onSubmitRating(selectedRating);
     setRatingSubmittedValue(selectedRating);
     setSelectedRating(0);
     setHoveredStar(0);
     setRatingError(null);
   };
 
-  const handleReviewSubmit = (e: React.FormEvent) => {
+  const handleReviewSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setReviewSubmittedNotice(false);
+    setReviewSubmitError(null);
 
     const nextErrors: ReviewFormErrors = {};
     const trimmedName = reviewForm.name.trim();
+    const trimmedCity = reviewForm.city.trim();
     const trimmedComment = reviewForm.comment.trim();
 
     if (trimmedName.length < 2) {
@@ -148,26 +225,78 @@ export function CustomerReviews({ onSubmitRating }: CustomerReviewsProps) {
       return;
     }
 
-    const newReview: CustomerReviewItem = {
+    const fallbackReview: CustomerReviewItem = {
       id:
         typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
           ? crypto.randomUUID()
           : `rev-${Date.now()}`,
       name: trimmedName,
-      city: reviewForm.city.trim() || undefined,
+      city: trimmedCity || undefined,
       rating: 0,
       comment: trimmedComment,
       status: 'pending',
       createdAtIso: new Date().toISOString(),
     };
 
+    if (isOrderDeploymentAllowed()) {
+      setIsSubmittingReview(true);
+      try {
+        const res = await fetch('/api/reviews', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: trimmedName,
+            city: trimmedCity,
+            comment: trimmedComment,
+          }),
+        });
+        const ct = res.headers.get('content-type') || '';
+        if (ct.includes('application/json')) {
+          const payload = (await res.json().catch(() => ({}))) as {
+            review?: CustomerReviewItem;
+            error?: string;
+          };
+          if (!res.ok) {
+            setReviewSubmitError(payload.error || 'Unable to submit feedback right now.');
+            return;
+          }
+        } else if (supabaseClient) {
+          const { error: sbErr } = await supabaseClient.from('reviews').insert({
+            customer_name: trimmedName,
+            city: trimmedCity,
+            comment: trimmedComment,
+            status: 'pending',
+          });
+          if (sbErr) {
+            setReviewSubmitError(sbErr.message || 'Unable to submit feedback right now.');
+            return;
+          }
+        }
+      } catch {
+        if (supabaseClient) {
+          const { error: sbErr } = await supabaseClient.from('reviews').insert({
+            customer_name: trimmedName,
+            city: trimmedCity,
+            comment: trimmedComment,
+            status: 'pending',
+          });
+          if (sbErr) {
+            setReviewSubmitError(sbErr.message || 'Unable to submit feedback right now.');
+            return;
+          }
+        }
+      } finally {
+        setIsSubmittingReview(false);
+      }
+    }
+
     const existing = loadStoredReviews();
-    saveStoredReviews([newReview, ...existing]);
+    saveStoredReviews([fallbackReview, ...existing]);
 
     setReviewForm(INITIAL_REVIEW_FORM);
     setReviewErrors({});
     setReviewSubmittedNotice(true);
-    refreshApprovedReviews();
+    void refreshApprovedReviews();
   };
 
   return (
@@ -292,6 +421,15 @@ export function CustomerReviews({ onSubmitRating }: CustomerReviewsProps) {
             </div>
           )}
 
+          {reviewSubmitError && (
+            <p
+              role="alert"
+              className="mt-4 p-3 rounded-md border border-red-200 bg-red-50 text-xs text-[#B91C1C]"
+            >
+              {reviewSubmitError}
+            </p>
+          )}
+
           <form onSubmit={handleReviewSubmit} noValidate className="mt-4 space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
@@ -377,9 +515,10 @@ export function CustomerReviews({ onSubmitRating }: CustomerReviewsProps) {
 
             <button
               type="submit"
-              className="w-full sm:w-auto min-h-[44px] px-6 rounded-md border border-[#07234B] bg-white hover:bg-[#F8FAFC] active:scale-[0.98] text-[#07234B] text-sm font-semibold transition-all duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#07234B]"
+              disabled={isSubmittingReview}
+              className="w-full sm:w-auto min-h-[44px] px-6 rounded-md border border-[#07234B] bg-white hover:bg-[#F8FAFC] active:scale-[0.98] disabled:opacity-60 text-[#07234B] text-sm font-semibold transition-all duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#07234B]"
             >
-              Submit Feedback
+              {isSubmittingReview ? 'Submitting...' : 'Submit Feedback'}
             </button>
           </form>
         </div>

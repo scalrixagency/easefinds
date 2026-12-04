@@ -108,6 +108,32 @@ export function createApiApp(): express.Express {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
 
+  const VALID_REVIEW_STATUSES = ['pending', 'approved', 'rejected'] as const;
+  type ReviewStatus = (typeof VALID_REVIEW_STATUSES)[number];
+
+  interface ReviewDbRow {
+    id: string;
+    product_id: string | null;
+    customer_name: string;
+    city: string;
+    comment: string;
+    status: ReviewStatus;
+    created_at: string;
+    updated_at?: string;
+  }
+
+  function mapReviewRow(row: ReviewDbRow) {
+    return {
+      id: row.id,
+      name: row.customer_name,
+      city: row.city || undefined,
+      rating: 0,
+      comment: row.comment,
+      status: row.status,
+      createdAtIso: row.created_at,
+    };
+  }
+
   // =========================================================================
   // Health & Config Status
   // =========================================================================
@@ -124,15 +150,17 @@ export function createApiApp(): express.Express {
 
     if (client && deploymentCheck.allowed) {
       try {
-        const { error: prodErr } = await client
-          .from('products')
-          .select('id')
-          .limit(1);
+        const [prodRes, ratingsRes, reviewsRes] = await Promise.all([
+          client.from('products').select('id').limit(1),
+          client.from('ratings').select('id').limit(1),
+          client.from('reviews').select('id').limit(1),
+        ]);
         supabaseReachable = true;
-        if (!prodErr) {
+        const firstErr = prodRes.error || ratingsRes.error || reviewsRes.error;
+        if (!firstErr) {
           schemaReady = true;
         } else {
-          schemaError = prodErr.message;
+          schemaError = firstErr.message;
         }
       } catch (err) {
         schemaError = err instanceof Error ? err.message : 'Unable to reach Supabase';
@@ -191,6 +219,226 @@ export function createApiApp(): express.Express {
     } catch {
       res.json({ configured: true, product: null });
     }
+  });
+
+  // =========================================================================
+  // Public Storefront: Independent Star Ratings
+  // =========================================================================
+  app.get('/api/ratings', requireVercelDeployment, async (_req: Request, res: Response) => {
+    const { admin, pub } = getServerSupabaseClients();
+    const client = admin || pub;
+    if (!client) {
+      res.json({ ratings: [], average: 0, count: 0 });
+      return;
+    }
+
+    try {
+      const { data, error } = await client
+        .from('ratings')
+        .select('rating')
+        .order('created_at', { ascending: false })
+        .limit(1000);
+
+      if (error || !Array.isArray(data)) {
+        res.json({ ratings: [], average: 0, count: 0 });
+        return;
+      }
+
+      const values = data
+        .map((row) => Number(row.rating))
+        .filter((val) => Number.isFinite(val) && val >= 1 && val <= 5);
+      const count = values.length;
+      const average =
+        count > 0 ? values.reduce((sum, val) => sum + val, 0) / count : 0;
+
+      res.json({ ratings: values, average, count });
+    } catch {
+      res.json({ ratings: [], average: 0, count: 0 });
+    }
+  });
+
+  app.post('/api/ratings', requireVercelDeployment, async (req: Request, res: Response) => {
+    const { admin, pub } = getServerSupabaseClients();
+    const client = admin || pub;
+    if (!client) {
+      res.status(503).json({
+        error:
+          getMissingServerSupabaseConfigMessage() ||
+          'Missing Supabase configuration on the server.',
+      });
+      return;
+    }
+
+    const rawRating = Math.round(Number((req.body as { rating?: number })?.rating));
+    if (!Number.isFinite(rawRating) || rawRating < 1 || rawRating > 5) {
+      res.status(400).json({ error: 'Please select a star rating from 1 to 5.' });
+      return;
+    }
+
+    let productId: string | null = null;
+    try {
+      const { data: product } = await client
+        .from('products')
+        .select('id')
+        .eq('is_active', true)
+        .order('created_at', { ascending: true })
+        .limit(1)
+        .maybeSingle();
+      if (product?.id) {
+        productId = product.id;
+      }
+    } catch {
+      // Optional foreign key can remain null if product lookup fails
+    }
+
+    const { error: insertErr } = await client
+      .from('ratings')
+      .insert({ product_id: productId, rating: rawRating });
+
+    if (insertErr) {
+      res.status(500).json({ error: insertErr.message || 'Unable to save rating.' });
+      return;
+    }
+
+    const { data: allRows } = await client
+      .from('ratings')
+      .select('rating')
+      .order('created_at', { ascending: false })
+      .limit(1000);
+
+    const values = Array.isArray(allRows)
+      ? allRows
+          .map((row) => Number(row.rating))
+          .filter((val) => Number.isFinite(val) && val >= 1 && val <= 5)
+      : [rawRating];
+    const count = values.length;
+    const average =
+      count > 0 ? values.reduce((sum, val) => sum + val, 0) / count : rawRating;
+
+    res.status(201).json({ rating: rawRating, ratings: values, average, count });
+  });
+
+  // =========================================================================
+  // Public Storefront: Approved Written Reviews & Submission (Pending)
+  // =========================================================================
+  app.get('/api/reviews', requireVercelDeployment, async (_req: Request, res: Response) => {
+    const { admin, pub } = getServerSupabaseClients();
+    const client = admin || pub;
+    if (!client) {
+      res.json({ reviews: [] });
+      return;
+    }
+
+    try {
+      const { data, error } = await client
+        .from('reviews')
+        .select('id, product_id, customer_name, city, comment, status, created_at')
+        .eq('status', 'approved')
+        .order('created_at', { ascending: false })
+        .limit(200);
+
+      if (error || !Array.isArray(data)) {
+        res.json({ reviews: [] });
+        return;
+      }
+
+      res.json({ reviews: (data as ReviewDbRow[]).map(mapReviewRow) });
+    } catch {
+      res.json({ reviews: [] });
+    }
+  });
+
+  app.post('/api/reviews', requireVercelDeployment, async (req: Request, res: Response) => {
+    const { admin, pub } = getServerSupabaseClients();
+    const client = admin || pub;
+    if (!client) {
+      res.status(503).json({
+        error:
+          getMissingServerSupabaseConfigMessage() ||
+          'Missing Supabase configuration on the server.',
+      });
+      return;
+    }
+
+    const body = req.body as { name?: string; city?: string; comment?: string };
+    const name = String(body.name || '').trim();
+    const city = String(body.city || '').trim();
+    const comment = String(body.comment || '').trim();
+
+    if (name.length < 2 || name.length > 80) {
+      res.status(400).json({ error: 'Please enter your name (2–80 characters).' });
+      return;
+    }
+    if (city.length > 60) {
+      res.status(400).json({ error: 'City must be under 60 characters.' });
+      return;
+    }
+    if (comment.length < 10 || comment.length > 500) {
+      res.status(400).json({ error: 'Please write 10–500 characters in your feedback.' });
+      return;
+    }
+
+    let productId: string | null = null;
+    try {
+      const { data: product } = await client
+        .from('products')
+        .select('id')
+        .eq('is_active', true)
+        .order('created_at', { ascending: true })
+        .limit(1)
+        .maybeSingle();
+      if (product?.id) {
+        productId = product.id;
+      }
+    } catch {
+      // Optional product reference
+    }
+
+    const newReviewPayload = {
+      product_id: productId,
+      customer_name: name,
+      city,
+      comment,
+      status: 'pending' as const,
+    };
+
+    let insertedRow: ReviewDbRow | null = null;
+    if (admin) {
+      const { data: inserted, error: insertErr } = await admin
+        .from('reviews')
+        .insert(newReviewPayload)
+        .select('id, product_id, customer_name, city, comment, status, created_at')
+        .maybeSingle();
+
+      if (insertErr) {
+        res.status(500).json({ error: insertErr.message || 'Unable to submit review.' });
+        return;
+      }
+      insertedRow = (inserted as ReviewDbRow | null) || null;
+    } else {
+      const { error: insertErr } = await client
+        .from('reviews')
+        .insert(newReviewPayload);
+
+      if (insertErr) {
+        res.status(500).json({ error: insertErr.message || 'Unable to submit review.' });
+        return;
+      }
+    }
+
+    res.status(201).json({
+      review: insertedRow
+        ? mapReviewRow(insertedRow)
+        : {
+            id: crypto.randomUUID(),
+            name,
+            city: city || undefined,
+            rating: 0,
+            comment,
+            status: 'pending',
+            createdAtIso: new Date().toISOString(),
+          },
+    });
   });
 
   // =========================================================================
@@ -293,7 +541,7 @@ export function createApiApp(): express.Express {
 
       if (productError) {
         res.status(503).json({
-          error: 'Database schema is not ready yet. Please apply supabase/schema.sql in Supabase.',
+          error: `Database query failed (${productError.message}). Please apply supabase/schema.sql in Supabase SQL Editor.`,
         });
         return;
       }
@@ -609,6 +857,178 @@ export function createApiApp(): express.Express {
       }
 
       res.json({ order: updated });
+    }
+  );
+
+  // Delete Order
+  adminRouter.delete(
+    '/orders/:id',
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const db = req.adminSupabase;
+      if (!db) {
+        res.status(503).json({
+          error: getMissingServerSupabaseConfigMessage() || 'Database not configured.',
+        });
+        return;
+      }
+
+      const id = String(req.params.id || '').trim();
+      if (!UUID_REGEX.test(id)) {
+        res.status(400).json({ error: 'Invalid order ID.' });
+        return;
+      }
+
+      const { data: deleted, error } = await db
+        .from('orders')
+        .delete()
+        .eq('id', id)
+        .select('id, order_number')
+        .maybeSingle();
+
+      if (error) {
+        res.status(500).json({ error: 'Failed to delete order.' });
+        return;
+      }
+
+      if (!deleted) {
+        res.status(404).json({ error: 'Order not found.' });
+        return;
+      }
+
+      res.json({ deleted: true, id: deleted.id, order_number: deleted.order_number });
+    }
+  );
+
+  // List & Moderate Customer Reviews
+  adminRouter.get('/reviews', async (req: AuthenticatedAdminRequest, res: Response) => {
+    const db = req.adminSupabase;
+    if (!db) {
+      res.status(503).json({
+        error: getMissingServerSupabaseConfigMessage() || 'Database not configured.',
+      });
+      return;
+    }
+
+    const rawQ = String(req.query.q || '').trim();
+    const safeQ = rawQ.replace(/[,().*%\\]/g, '').trim().slice(0, 60);
+    const statusParam = String(req.query.status || '').trim();
+
+    let query = db
+      .from('reviews')
+      .select('id, product_id, customer_name, city, comment, status, created_at, updated_at')
+      .order('created_at', { ascending: false })
+      .limit(300);
+
+    if (
+      statusParam &&
+      statusParam !== 'all' &&
+      VALID_REVIEW_STATUSES.includes(statusParam as ReviewStatus)
+    ) {
+      query = query.eq('status', statusParam);
+    }
+
+    if (safeQ) {
+      query = query.or(
+        `customer_name.ilike.%${safeQ}%,city.ilike.%${safeQ}%,comment.ilike.%${safeQ}%`
+      );
+    }
+
+    const { data, error } = await query;
+    if (error) {
+      res.status(500).json({ error: `Failed to load reviews: ${error.message}` });
+      return;
+    }
+
+    res.json({
+      reviews: ((data || []) as ReviewDbRow[]).map(mapReviewRow),
+    });
+  });
+
+  adminRouter.patch(
+    '/reviews/:id/status',
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const db = req.adminSupabase;
+      if (!db) {
+        res.status(503).json({
+          error: getMissingServerSupabaseConfigMessage() || 'Database not configured.',
+        });
+        return;
+      }
+
+      const id = String(req.params.id || '').trim();
+      if (!UUID_REGEX.test(id)) {
+        res.status(400).json({ error: 'Invalid review ID.' });
+        return;
+      }
+
+      const nextStatus = String(
+        (req.body as { status?: string }).status || ''
+      ).trim() as ReviewStatus;
+
+      if (!VALID_REVIEW_STATUSES.includes(nextStatus)) {
+        res.status(400).json({ error: 'Invalid review status.' });
+        return;
+      }
+
+      const { data: updated, error } = await db
+        .from('reviews')
+        .update({
+          status: nextStatus,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', id)
+        .select('id, product_id, customer_name, city, comment, status, created_at, updated_at')
+        .maybeSingle();
+
+      if (error) {
+        res.status(500).json({ error: 'Failed to update review status.' });
+        return;
+      }
+
+      if (!updated) {
+        res.status(404).json({ error: 'Review not found.' });
+        return;
+      }
+
+      res.json({ review: mapReviewRow(updated as ReviewDbRow) });
+    }
+  );
+
+  adminRouter.delete(
+    '/reviews/:id',
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const db = req.adminSupabase;
+      if (!db) {
+        res.status(503).json({
+          error: getMissingServerSupabaseConfigMessage() || 'Database not configured.',
+        });
+        return;
+      }
+
+      const id = String(req.params.id || '').trim();
+      if (!UUID_REGEX.test(id)) {
+        res.status(400).json({ error: 'Invalid review ID.' });
+        return;
+      }
+
+      const { data: deleted, error } = await db
+        .from('reviews')
+        .delete()
+        .eq('id', id)
+        .select('id')
+        .maybeSingle();
+
+      if (error) {
+        res.status(500).json({ error: 'Failed to delete review.' });
+        return;
+      }
+
+      if (!deleted) {
+        res.status(404).json({ error: 'Review not found.' });
+        return;
+      }
+
+      res.json({ deleted: true, id: deleted.id });
     }
   );
 

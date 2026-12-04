@@ -1,4 +1,5 @@
 import {
+  AlertCircle,
   Check,
   CheckCircle2,
   MapPin,
@@ -9,14 +10,51 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  loadStoredReviews,
-  REVIEWS_STORAGE_KEY,
-  saveStoredReviews,
-} from '../../components/CustomerReviews';
+import { supabaseClient } from '../../lib/supabaseClient';
 import type { CustomerReviewItem } from '../../types/store';
+import { adminFetch } from '../api';
 
 type ReviewStatusFilter = 'all' | 'pending' | 'approved' | 'rejected';
+
+interface ReviewDbRow {
+  id: string;
+  product_id: string | null;
+  customer_name: string;
+  city?: string | null;
+  comment: string;
+  status: CustomerReviewItem['status'];
+  created_at: string;
+}
+
+function mapSupabaseReviewRow(row: ReviewDbRow): CustomerReviewItem {
+  return {
+    id: row.id,
+    name: row.customer_name,
+    city: row.city?.trim() || undefined,
+    rating: 0,
+    comment: row.comment,
+    status: row.status,
+    createdAtIso: row.created_at,
+  };
+}
+
+async function fetchReviewsDirectFromSupabase(): Promise<CustomerReviewItem[]> {
+  if (!supabaseClient) {
+    throw new Error('Supabase client is not configured.');
+  }
+
+  const { data, error } = await supabaseClient
+    .from('reviews')
+    .select('id, product_id, customer_name, city, comment, status, created_at')
+    .order('created_at', { ascending: false })
+    .limit(300);
+
+  if (error) {
+    throw new Error(error.message || 'Failed to load reviews.');
+  }
+
+  return ((data || []) as ReviewDbRow[]).map(mapSupabaseReviewRow);
+}
 
 function ReviewStatusBadge({ status }: { status: CustomerReviewItem['status'] }) {
   if (status === 'approved') {
@@ -41,30 +79,40 @@ function ReviewStatusBadge({ status }: { status: CustomerReviewItem['status'] })
 }
 
 export function ReviewsView() {
-  const [reviews, setReviews] = useState<CustomerReviewItem[]>(() =>
-    loadStoredReviews()
-  );
+  const [reviews, setReviews] = useState<CustomerReviewItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [searchQ, setSearchQ] = useState('');
   const [statusFilter, setStatusFilter] = useState<ReviewStatusFilter>('all');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [updatingId, setUpdatingId] = useState<string | null>(null);
 
-  const reloadReviews = useCallback(() => {
-    setReviews(loadStoredReviews());
+  const reloadReviews = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      try {
+        const res = await adminFetch<{ reviews: CustomerReviewItem[] }>('/api/admin/reviews');
+        setReviews(res.reviews || []);
+      } catch (apiErr) {
+        const msg = apiErr instanceof Error ? apiErr.message : '';
+        if (msg.startsWith('Unexpected server response') || msg.includes('Failed to fetch')) {
+          const direct = await fetchReviewsDirectFromSupabase();
+          setReviews(direct);
+        } else {
+          throw apiErr;
+        }
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load reviews.');
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => {
-    const handleStorage = (e: StorageEvent) => {
-      if (e.key === REVIEWS_STORAGE_KEY) {
-        reloadReviews();
-      }
-    };
-    window.addEventListener('storage', handleStorage);
-    window.addEventListener('focus', reloadReviews);
-    return () => {
-      window.removeEventListener('storage', handleStorage);
-      window.removeEventListener('focus', reloadReviews);
-    };
+    void reloadReviews();
   }, [reloadReviews]);
 
   const counts = useMemo(() => {
@@ -97,36 +145,101 @@ export function ReviewsView() {
     });
   }, [reviews, searchQ, statusFilter]);
 
-  const handleUpdateStatus = (
+  const handleUpdateStatus = async (
     id: string,
     nextStatus: CustomerReviewItem['status']
   ) => {
-    const next = reviews.map((rev) =>
-      rev.id === id ? { ...rev, status: nextStatus } : rev
-    );
-    setReviews(next);
-    saveStoredReviews(next);
-    setConfirmDeleteId(null);
+    setUpdatingId(id);
+    setError(null);
+    setStatusMessage(null);
+    try {
+      let updatedReview: CustomerReviewItem | null = null;
+      try {
+        const res = await adminFetch<{ review: CustomerReviewItem }>(
+          `/api/admin/reviews/${id}/status`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify({ status: nextStatus }),
+          }
+        );
+        updatedReview = res.review;
+      } catch (apiErr) {
+        const msg = apiErr instanceof Error ? apiErr.message : '';
+        if (
+          (msg.startsWith('Unexpected server response') || msg.includes('Failed to fetch')) &&
+          supabaseClient
+        ) {
+          const { data, error: sbErr } = await supabaseClient
+            .from('reviews')
+            .update({ status: nextStatus, updated_at: new Date().toISOString() })
+            .eq('id', id)
+            .select('id, product_id, customer_name, city, comment, status, created_at')
+            .single();
+          if (sbErr) throw new Error(sbErr.message);
+          updatedReview = mapSupabaseReviewRow(data as ReviewDbRow);
+        } else {
+          throw apiErr;
+        }
+      }
 
-    const target = next.find((r) => r.id === id);
-    if (nextStatus === 'approved') {
-      setStatusMessage(
-        `Review by ${target?.name || 'customer'} approved and published on the storefront.`
-      );
-    } else if (nextStatus === 'rejected') {
-      setStatusMessage(
-        `Review by ${target?.name || 'customer'} marked as rejected and hidden from the storefront.`
-      );
+      if (updatedReview) {
+        setReviews((prev) =>
+          prev.map((rev) => (rev.id === id ? updatedReview! : rev))
+        );
+        setConfirmDeleteId(null);
+
+        if (nextStatus === 'approved') {
+          setStatusMessage(
+            `Review by ${updatedReview.name || 'customer'} approved and published on the storefront.`
+          );
+        } else if (nextStatus === 'rejected') {
+          setStatusMessage(
+            `Review by ${updatedReview.name || 'customer'} marked as rejected and hidden from the storefront.`
+          );
+        }
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update review status.');
+    } finally {
+      setUpdatingId(null);
     }
   };
 
-  const handleDelete = (id: string) => {
+  const handleDelete = async (id: string) => {
     const target = reviews.find((r) => r.id === id);
-    const next = reviews.filter((rev) => rev.id !== id);
-    setReviews(next);
-    saveStoredReviews(next);
-    setConfirmDeleteId(null);
-    setStatusMessage(`Deleted review by ${target?.name || 'customer'}.`);
+    setUpdatingId(id);
+    setError(null);
+    setStatusMessage(null);
+
+    try {
+      try {
+        await adminFetch<{ deleted: boolean }>(`/api/admin/reviews/${id}`, {
+          method: 'DELETE',
+        });
+      } catch (apiErr) {
+        const msg = apiErr instanceof Error ? apiErr.message : '';
+        if (
+          (msg.startsWith('Unexpected server response') || msg.includes('Failed to fetch')) &&
+          supabaseClient
+        ) {
+          const { error: sbErr } = await supabaseClient
+            .from('reviews')
+            .delete()
+            .eq('id', id);
+          if (sbErr) throw new Error(sbErr.message);
+        } else {
+          throw apiErr;
+        }
+      }
+
+      setReviews((prev) => prev.filter((rev) => rev.id !== id));
+      setConfirmDeleteId(null);
+      setStatusMessage(`Deleted review by ${target?.name || 'customer'}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to delete review.');
+    } finally {
+      setUpdatingId(null);
+    }
   };
 
   return (
@@ -159,11 +272,12 @@ export function ReviewsView() {
 
           <button
             type="button"
-            onClick={reloadReviews}
+            onClick={() => void reloadReviews()}
+            disabled={loading}
             aria-label="Refresh reviews"
-            className="h-10 px-3 rounded-lg bg-white border border-[#E5E7EB] text-xs font-medium text-[#07234B] hover:bg-[#F5F6F8] inline-flex items-center gap-1.5 cursor-pointer"
+            className="h-10 px-3 rounded-lg bg-white border border-[#E5E7EB] text-xs font-medium text-[#07234B] hover:bg-[#F5F6F8] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>Refresh</span>
           </button>
         </div>
@@ -205,8 +319,22 @@ export function ReviewsView() {
         </div>
       )}
 
+      {error && (
+        <div
+          role="alert"
+          className="p-4 rounded-md border border-red-200 bg-red-50 text-sm text-[#B91C1C] flex items-center gap-2"
+        >
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+
       {/* Reviews List */}
-      {filteredReviews.length === 0 ? (
+      {loading && reviews.length === 0 ? (
+        <div className="bg-white border border-[#E5E7EB] rounded-lg p-10 text-center text-sm text-[#64748B]">
+          Loading reviews...
+        </div>
+      ) : filteredReviews.length === 0 ? (
         <div className="bg-white border border-[#E5E7EB] rounded-lg p-10 text-center">
           <MessageSquare
             className="w-8 h-8 text-[#CBD5E1] mx-auto mb-2.5"
@@ -259,8 +387,9 @@ export function ReviewsView() {
                   {review.status !== 'approved' && (
                     <button
                       type="button"
-                      onClick={() => handleUpdateStatus(review.id, 'approved')}
-                      className="h-9 px-3 rounded-md bg-[#008B8B] hover:bg-[#007474] text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                      disabled={updatingId === review.id}
+                      onClick={() => void handleUpdateStatus(review.id, 'approved')}
+                      className="h-9 px-3 rounded-md bg-[#008B8B] hover:bg-[#007474] disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                     >
                       <Check className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>Approve</span>
@@ -270,8 +399,9 @@ export function ReviewsView() {
                   {review.status !== 'rejected' && (
                     <button
                       type="button"
-                      onClick={() => handleUpdateStatus(review.id, 'rejected')}
-                      className="h-9 px-3 rounded-md border border-[#E5E7EB] bg-white hover:bg-[#F8FAFC] text-[#475569] hover:text-[#07234B] text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                      disabled={updatingId === review.id}
+                      onClick={() => void handleUpdateStatus(review.id, 'rejected')}
+                      className="h-9 px-3 rounded-md border border-[#E5E7EB] bg-white hover:bg-[#F8FAFC] disabled:opacity-50 text-[#475569] hover:text-[#07234B] text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                     >
                       <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>Reject</span>
@@ -282,8 +412,9 @@ export function ReviewsView() {
                     <div className="inline-flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => handleDelete(review.id)}
-                        className="h-9 px-3 rounded-md bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-semibold transition-colors cursor-pointer"
+                        disabled={updatingId === review.id}
+                        onClick={() => void handleDelete(review.id)}
+                        className="h-9 px-3 rounded-md bg-[#B91C1C] hover:bg-[#991B1B] disabled:opacity-50 text-white text-xs font-semibold transition-colors cursor-pointer"
                       >
                         Confirm Delete
                       </button>
@@ -298,9 +429,10 @@ export function ReviewsView() {
                   ) : (
                     <button
                       type="button"
+                      disabled={updatingId === review.id}
                       onClick={() => setConfirmDeleteId(review.id)}
                       aria-label={`Delete review by ${review.name}`}
-                      className="h-9 px-3 rounded-md border border-red-200 bg-red-50/50 hover:bg-red-50 text-[#B91C1C] text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                      className="h-9 px-3 rounded-md border border-red-200 bg-red-50/50 hover:bg-red-50 disabled:opacity-50 text-[#B91C1C] text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>Delete</span>

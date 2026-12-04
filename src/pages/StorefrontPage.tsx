@@ -22,11 +22,13 @@ import {
   PRODUCT_IMAGES,
   PRODUCT_OFFERS,
 } from '../data/product';
+import { isOrderDeploymentAllowed } from '../lib/deploymentGuard';
 import {
   trackAddToCart,
   trackPurchase,
   trackViewContent,
 } from '../lib/metaPixel';
+import { supabaseClient } from '../lib/supabaseClient';
 import type {
   CartItem,
   LiveProductRecord,
@@ -95,6 +97,38 @@ export function StorefrontPage() {
       .catch(() => {
         // Keep clean fallback storefront values if backend is unreachable
       });
+
+    if (isOrderDeploymentAllowed()) {
+      fetch('/api/ratings')
+        .then(async (res) => {
+          const ct = res.headers.get('content-type') || '';
+          if (!res.ok || !ct.includes('application/json')) {
+            throw new Error('non-json');
+          }
+          return (await res.json()) as { ratings?: number[] };
+        })
+        .then((data) => {
+          if (!active) return;
+          if (Array.isArray(data.ratings) && data.ratings.length > 0) {
+            setRatings(data.ratings);
+          }
+        })
+        .catch(async () => {
+          if (!active || !supabaseClient) return;
+          const { data } = await supabaseClient
+            .from('ratings')
+            .select('rating')
+            .order('created_at', { ascending: false })
+            .limit(1000);
+          if (!active || !Array.isArray(data)) return;
+          const values = data
+            .map((row) => Number(row.rating))
+            .filter((val) => Number.isFinite(val) && val >= 1 && val <= 5);
+          if (values.length > 0) {
+            setRatings(values);
+          }
+        });
+    }
 
     return () => {
       active = false;
@@ -352,9 +386,41 @@ export function StorefrontPage() {
 
           {/* Section 7: Independent Star Rating & Written Review Forms */}
           <CustomerReviews
-            onSubmitRating={(ratingValue) =>
-              setRatings((prev) => [...prev, ratingValue])
-            }
+            onSubmitRating={async (ratingValue) => {
+              setRatings((prev) => [...prev, ratingValue]);
+              if (!isOrderDeploymentAllowed()) return;
+              try {
+                const res = await fetch('/api/ratings', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ rating: ratingValue }),
+                });
+                const ct = res.headers.get('content-type') || '';
+                if (res.ok && ct.includes('application/json')) {
+                  const data = (await res.json()) as { ratings?: number[] };
+                  if (Array.isArray(data.ratings) && data.ratings.length > 0) {
+                    setRatings(data.ratings);
+                  }
+                  return;
+                }
+                if (!ct.includes('application/json') && supabaseClient) {
+                  await supabaseClient.from('ratings').insert({
+                    product_id: liveProduct?.id || null,
+                    rating: ratingValue,
+                  });
+                }
+              } catch {
+                if (supabaseClient) {
+                  await supabaseClient
+                    .from('ratings')
+                    .insert({
+                      product_id: liveProduct?.id || null,
+                      rating: ratingValue,
+                    })
+                    .then(() => undefined, () => undefined);
+                }
+              }
+            }}
           />
 
           {/* Section 8: FAQs */}

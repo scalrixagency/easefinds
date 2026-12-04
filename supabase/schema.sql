@@ -1,11 +1,14 @@
 -- ============================================================================
--- EaseFinds.pk — Simplified COD Order System Schema & Row Level Security
--- Safe to run on an empty Supabase database via SQL Editor.
+-- EaseFinds.pk — Complete Production Database Schema & Row Level Security
+-- Tables: products, orders, ratings, reviews
+-- Safe & idempotent to run directly in Supabase SQL Editor.
 -- ============================================================================
 
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 
+-- ============================================================================
 -- 1. Products Table
+-- ============================================================================
 CREATE TABLE IF NOT EXISTS public.products (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   slug text NOT NULL UNIQUE,
@@ -27,7 +30,12 @@ CREATE TABLE IF NOT EXISTS public.products (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
--- 2. Orders Table (COD Order Receiving)
+CREATE INDEX IF NOT EXISTS idx_products_is_active_created
+  ON public.products (is_active, created_at ASC);
+
+-- ============================================================================
+-- 2. Orders Table (Cash on Delivery Orders)
+-- ============================================================================
 CREATE TABLE IF NOT EXISTS public.orders (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   order_number text NOT NULL UNIQUE,
@@ -59,7 +67,6 @@ CREATE TABLE IF NOT EXISTS public.orders (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
--- Indexes for fast Admin search and filtering
 CREATE INDEX IF NOT EXISTS idx_orders_created_at ON public.orders (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON public.orders (status);
 CREATE INDEX IF NOT EXISTS idx_orders_customer_phone ON public.orders (customer_phone);
@@ -67,9 +74,46 @@ CREATE INDEX IF NOT EXISTS idx_orders_customer_name ON public.orders (customer_n
 CREATE INDEX IF NOT EXISTS idx_orders_product_id ON public.orders (product_id);
 
 -- ============================================================================
--- Row Level Security (RLS)
+-- 3. Ratings Table (Independent 1–5 Star Ratings, Separated From Reviews)
 -- ============================================================================
+CREATE TABLE IF NOT EXISTS public.ratings (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  product_id uuid REFERENCES public.products(id) ON DELETE CASCADE,
+  rating integer NOT NULL CHECK (rating >= 1 AND rating <= 5),
+  created_at timestamptz NOT NULL DEFAULT now()
+);
 
+CREATE INDEX IF NOT EXISTS idx_ratings_product_created
+  ON public.ratings (product_id, created_at DESC);
+
+-- ============================================================================
+-- 4. Reviews Table (Written Customer Feedback & Admin Moderation)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS public.reviews (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  product_id uuid REFERENCES public.products(id) ON DELETE CASCADE,
+  customer_name text NOT NULL CHECK (
+    char_length(trim(customer_name)) >= 2 AND char_length(customer_name) <= 80
+  ),
+  city text NOT NULL DEFAULT '' CHECK (char_length(city) <= 60),
+  comment text NOT NULL CHECK (
+    char_length(trim(comment)) >= 10 AND char_length(comment) <= 500
+  ),
+  status text NOT NULL DEFAULT 'pending' CHECK (
+    status IN ('pending', 'approved', 'rejected')
+  ),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_reviews_status_created
+  ON public.reviews (status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_reviews_product_id
+  ON public.reviews (product_id);
+
+-- ============================================================================
+-- 5. Admin Authorization Helper & Row Level Security (RLS)
+-- ============================================================================
 CREATE OR REPLACE FUNCTION public.is_authorized_admin()
 RETURNS boolean
 LANGUAGE sql
@@ -83,8 +127,10 @@ $$;
 
 ALTER TABLE public.products ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.ratings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.reviews ENABLE ROW LEVEL SECURITY;
 
--- Products: public can read active products; only authorized admin can write
+-- Products policies
 DROP POLICY IF EXISTS "products_public_read_active" ON public.products;
 CREATE POLICY "products_public_read_active" ON public.products
   FOR SELECT USING (is_active = true OR public.is_authorized_admin());
@@ -94,20 +140,56 @@ CREATE POLICY "products_admin_write" ON public.products
   FOR ALL USING (public.is_authorized_admin())
   WITH CHECK (public.is_authorized_admin());
 
--- Orders: customers cannot read/update/delete orders; only authorized admin can access.
--- Customer COD orders are validated and inserted on the server via service_role.
+-- Orders policies (admin read/update/delete; public COD orders enter via service_role or place_cod_order RPC)
 DROP POLICY IF EXISTS "orders_admin_only" ON public.orders;
 CREATE POLICY "orders_admin_only" ON public.orders
   FOR ALL USING (public.is_authorized_admin())
   WITH CHECK (public.is_authorized_admin());
 
--- Ensure Supabase API roles have table privileges (RLS still enforces row rules)
+-- Ratings policies (public read & submit 1–5 stars; admin can delete)
+DROP POLICY IF EXISTS "ratings_public_read" ON public.ratings;
+CREATE POLICY "ratings_public_read" ON public.ratings
+  FOR SELECT USING (true);
+
+DROP POLICY IF EXISTS "ratings_public_insert" ON public.ratings;
+CREATE POLICY "ratings_public_insert" ON public.ratings
+  FOR INSERT WITH CHECK (rating >= 1 AND rating <= 5);
+
+DROP POLICY IF EXISTS "ratings_admin_delete" ON public.ratings;
+CREATE POLICY "ratings_admin_delete" ON public.ratings
+  FOR DELETE USING (public.is_authorized_admin());
+
+-- Reviews policies (public read approved & insert pending; admin can read/update/delete all)
+DROP POLICY IF EXISTS "reviews_public_read_approved" ON public.reviews;
+CREATE POLICY "reviews_public_read_approved" ON public.reviews
+  FOR SELECT USING (status = 'approved' OR public.is_authorized_admin());
+
+DROP POLICY IF EXISTS "reviews_public_insert_pending" ON public.reviews;
+CREATE POLICY "reviews_public_insert_pending" ON public.reviews
+  FOR INSERT WITH CHECK (status = 'pending');
+
+DROP POLICY IF EXISTS "reviews_admin_manage" ON public.reviews;
+CREATE POLICY "reviews_admin_manage" ON public.reviews
+  FOR ALL USING (public.is_authorized_admin())
+  WITH CHECK (public.is_authorized_admin());
+
+-- Table grants (RLS still enforces row-level access)
 GRANT USAGE ON SCHEMA public TO anon, authenticated;
+
 GRANT SELECT ON public.products TO anon, authenticated;
-GRANT SELECT, INSERT, UPDATE, DELETE ON public.products TO authenticated;
+GRANT INSERT, UPDATE, DELETE ON public.products TO authenticated;
+
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.orders TO authenticated;
 
--- Secure COD Order Placement Function (validates inputs and computes price from products)
+GRANT SELECT, INSERT ON public.ratings TO anon, authenticated;
+GRANT DELETE ON public.ratings TO authenticated;
+
+GRANT SELECT, INSERT ON public.reviews TO anon, authenticated;
+GRANT UPDATE, DELETE ON public.reviews TO authenticated;
+
+-- ============================================================================
+-- 6. Secure COD Order Placement Function (RPC)
+-- ============================================================================
 CREATE OR REPLACE FUNCTION public.place_cod_order(
   p_customer_name text,
   p_customer_phone text,
@@ -242,9 +324,8 @@ REVOKE ALL ON FUNCTION public.place_cod_order(text, text, text, text, text, inte
 GRANT EXECUTE ON FUNCTION public.place_cod_order(text, text, text, text, text, integer) TO anon, authenticated;
 
 -- ============================================================================
--- Seed Existing Product (Automatic Water Dispenser Pump)
+-- 7. Seed Default Product (Idempotent — Preserves Admin Product Edits)
 -- ============================================================================
-
 INSERT INTO public.products (
   slug,
   title,
