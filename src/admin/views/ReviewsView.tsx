@@ -12,7 +12,16 @@ import {
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { supabaseClient } from '../../lib/supabaseClient';
 import type { CustomerReviewItem } from '../../types/store';
-import { adminFetch } from '../api';
+import { AdminApiError, adminFetch } from '../api';
+
+function shouldFallbackToDirectSupabase(apiErr: unknown): boolean {
+  const msg = apiErr instanceof Error ? apiErr.message : '';
+  return (
+    msg.startsWith('Unexpected server response') ||
+    msg.includes('Failed to fetch') ||
+    (apiErr instanceof AdminApiError && apiErr.status >= 500)
+  );
+}
 
 type ReviewStatusFilter = 'all' | 'pending' | 'approved' | 'rejected';
 
@@ -96,8 +105,7 @@ export function ReviewsView() {
         const res = await adminFetch<{ reviews: CustomerReviewItem[] }>('/api/admin/reviews');
         setReviews(res.reviews || []);
       } catch (apiErr) {
-        const msg = apiErr instanceof Error ? apiErr.message : '';
-        if (msg.startsWith('Unexpected server response') || msg.includes('Failed to fetch')) {
+        if (shouldFallbackToDirectSupabase(apiErr) && supabaseClient) {
           const direct = await fetchReviewsDirectFromSupabase();
           setReviews(direct);
         } else {
@@ -164,11 +172,7 @@ export function ReviewsView() {
         );
         updatedReview = res.review;
       } catch (apiErr) {
-        const msg = apiErr instanceof Error ? apiErr.message : '';
-        if (
-          (msg.startsWith('Unexpected server response') || msg.includes('Failed to fetch')) &&
-          supabaseClient
-        ) {
+        if (shouldFallbackToDirectSupabase(apiErr) && supabaseClient) {
           const { data, error: sbErr } = await supabaseClient
             .from('reviews')
             .update({ status: nextStatus, updated_at: new Date().toISOString() })
@@ -217,11 +221,7 @@ export function ReviewsView() {
           method: 'DELETE',
         });
       } catch (apiErr) {
-        const msg = apiErr instanceof Error ? apiErr.message : '';
-        if (
-          (msg.startsWith('Unexpected server response') || msg.includes('Failed to fetch')) &&
-          supabaseClient
-        ) {
+        if (shouldFallbackToDirectSupabase(apiErr) && supabaseClient) {
           const { error: sbErr } = await supabaseClient
             .from('reviews')
             .delete()

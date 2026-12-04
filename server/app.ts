@@ -789,10 +789,17 @@ export function createApiApp(): express.Express {
     });
   });
 
+  function getAdminClients(req: AuthenticatedAdminRequest) {
+    return [req.adminSupabase, req.adminUserSupabase].filter(
+      (client, index, arr): client is NonNullable<typeof client> =>
+        Boolean(client) && arr.indexOf(client) === index
+    );
+  }
+
   // List & Search Orders + Total Count
   adminRouter.get('/orders', async (req: AuthenticatedAdminRequest, res: Response) => {
-    const db = req.adminSupabase;
-    if (!db) {
+    const clients = getAdminClients(req);
+    if (clients.length === 0) {
       res.status(503).json({
         error: getMissingServerSupabaseConfigMessage() || 'Database not configured.',
       });
@@ -803,52 +810,74 @@ export function createApiApp(): express.Express {
     const safeQ = rawQ.replace(/[,().*%\\]/g, '').trim().slice(0, 60);
     const statusParam = String(req.query.status || '').trim();
 
-    const [{ count: totalCount, error: countError }, ordersResult] = await Promise.all([
-      db.from('orders').select('id', { count: 'exact', head: true }),
-      (() => {
-        let query = db
-          .from('orders')
-          .select(
-            'id, order_number, product_id, product_title, offer_id, offer_label, pieces_per_offer, quantity, total_pieces, unit_price_pkr, total_pkr, customer_name, customer_phone, city, delivery_address, payment_method, status, created_at, updated_at'
-          )
-          .order('created_at', { ascending: false })
-          .limit(300);
+    let lastErrorMessage = 'Failed to load orders from database.';
 
-        if (
-          statusParam &&
-          statusParam !== 'all' &&
-          VALID_ORDER_STATUSES.includes(statusParam as OrderStatus)
-        ) {
-          query = query.eq('status', statusParam);
+    for (const db of clients) {
+      try {
+        const [{ count: totalCount, error: countError }, ordersResult] = await Promise.all([
+          db.from('orders').select('id', { count: 'exact', head: true }),
+          (() => {
+            let query = db
+              .from('orders')
+              .select(
+                'id, order_number, product_id, product_title, offer_id, offer_label, pieces_per_offer, quantity, total_pieces, unit_price_pkr, total_pkr, customer_name, customer_phone, city, delivery_address, payment_method, status, created_at, updated_at'
+              )
+              .order('created_at', { ascending: false })
+              .limit(300);
+
+            if (
+              statusParam &&
+              statusParam !== 'all' &&
+              VALID_ORDER_STATUSES.includes(statusParam as OrderStatus)
+            ) {
+              query = query.eq('status', statusParam);
+            }
+
+            if (safeQ) {
+              query = query.or(
+                `customer_name.ilike.%${safeQ}%,customer_phone.ilike.%${safeQ}%,order_number.ilike.%${safeQ}%`
+              );
+            }
+
+            return query;
+          })(),
+        ]);
+
+        if (!ordersResult.error) {
+          let resolvedTotal = totalCount;
+          if (countError || resolvedTotal === null) {
+            const { data: idRows } = await db.from('orders').select('id');
+            resolvedTotal = Array.isArray(idRows)
+              ? idRows.length
+              : (ordersResult.data || []).length;
+          }
+          res.json({
+            orders: ordersResult.data || [],
+            totalCount: resolvedTotal ?? 0,
+          });
+          return;
         }
 
-        if (safeQ) {
-          query = query.or(
-            `customer_name.ilike.%${safeQ}%,customer_phone.ilike.%${safeQ}%,order_number.ilike.%${safeQ}%`
-          );
+        const firstErr = ordersResult.error || countError;
+        if (firstErr?.message) {
+          lastErrorMessage = `Failed to load orders from database (${firstErr.message}).`;
         }
-
-        return query;
-      })(),
-    ]);
-
-    if (countError || ordersResult.error) {
-      res.status(500).json({ error: 'Failed to load orders from database.' });
-      return;
+      } catch (err) {
+        if (err instanceof Error && err.message) {
+          lastErrorMessage = `Failed to load orders from database (${err.message}).`;
+        }
+      }
     }
 
-    res.json({
-      orders: ordersResult.data || [],
-      totalCount: totalCount ?? 0,
-    });
+    res.status(500).json({ error: lastErrorMessage });
   });
 
   // Update Order Status
   adminRouter.patch(
     '/orders/:id/status',
     async (req: AuthenticatedAdminRequest, res: Response) => {
-      const db = req.adminSupabase;
-      if (!db) {
+      const clients = getAdminClients(req);
+      if (clients.length === 0) {
         res.status(503).json({
           error: getMissingServerSupabaseConfigMessage() || 'Database not configured.',
         });
@@ -870,54 +899,67 @@ export function createApiApp(): express.Express {
         return;
       }
 
-      const { data: existingOrder } = await db
-        .from('orders')
-        .select('id, status')
-        .eq('id', id)
-        .maybeSingle();
+      let lastErrorMessage = 'Failed to update order status.';
 
-      const { data: updated, error } = await db
-        .from('orders')
-        .update({
-          status: nextStatus,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', id)
-        .select(
-          'id, order_number, product_id, product_title, offer_id, offer_label, pieces_per_offer, quantity, total_pieces, unit_price_pkr, total_pkr, customer_name, customer_phone, city, delivery_address, payment_method, status, created_at, updated_at'
-        )
-        .maybeSingle();
-
-      if (error) {
-        res.status(500).json({ error: 'Failed to update order status.' });
-        return;
-      }
-
-      if (!updated) {
-        res.status(404).json({ error: 'Order not found.' });
-        return;
-      }
-
-      if (existingOrder?.status !== 'Delivered' && updated.status === 'Delivered') {
+      for (const db of clients) {
         try {
-          await sendMetaCapiOrderDeliveredEvent({
-            order: {
-              order_number: updated.order_number,
-              product_id: updated.product_id,
-              product_title: updated.product_title,
-              total_pieces: updated.total_pieces,
-              total_pkr: updated.total_pkr,
-              customer_name: updated.customer_name,
-              customer_phone: updated.customer_phone,
-              city: updated.city,
-            },
-          });
-        } catch {
-          // Meta CAPI errors must never break admin order status updates
+          const { data: existingOrder } = await db
+            .from('orders')
+            .select('id, status')
+            .eq('id', id)
+            .maybeSingle();
+
+          const { data: updated, error } = await db
+            .from('orders')
+            .update({
+              status: nextStatus,
+              updated_at: new Date().toISOString(),
+            })
+            .eq('id', id)
+            .select(
+              'id, order_number, product_id, product_title, offer_id, offer_label, pieces_per_offer, quantity, total_pieces, unit_price_pkr, total_pkr, customer_name, customer_phone, city, delivery_address, payment_method, status, created_at, updated_at'
+            )
+            .maybeSingle();
+
+          if (error) {
+            lastErrorMessage = `Failed to update order status (${error.message}).`;
+            continue;
+          }
+
+          if (!updated) {
+            res.status(404).json({ error: 'Order not found.' });
+            return;
+          }
+
+          if (existingOrder?.status !== 'Delivered' && updated.status === 'Delivered') {
+            try {
+              await sendMetaCapiOrderDeliveredEvent({
+                order: {
+                  order_number: updated.order_number,
+                  product_id: updated.product_id,
+                  product_title: updated.product_title,
+                  total_pieces: updated.total_pieces,
+                  total_pkr: updated.total_pkr,
+                  customer_name: updated.customer_name,
+                  customer_phone: updated.customer_phone,
+                  city: updated.city,
+                },
+              });
+            } catch {
+              // Meta CAPI errors must never break admin order status updates
+            }
+          }
+
+          res.json({ order: updated });
+          return;
+        } catch (err) {
+          if (err instanceof Error && err.message) {
+            lastErrorMessage = `Failed to update order status (${err.message}).`;
+          }
         }
       }
 
-      res.json({ order: updated });
+      res.status(500).json({ error: lastErrorMessage });
     }
   );
 
@@ -925,8 +967,8 @@ export function createApiApp(): express.Express {
   adminRouter.delete(
     '/orders/:id',
     async (req: AuthenticatedAdminRequest, res: Response) => {
-      const db = req.adminSupabase;
-      if (!db) {
+      const clients = getAdminClients(req);
+      if (clients.length === 0) {
         res.status(503).json({
           error: getMissingServerSupabaseConfigMessage() || 'Database not configured.',
         });
@@ -939,31 +981,44 @@ export function createApiApp(): express.Express {
         return;
       }
 
-      const { data: deleted, error } = await db
-        .from('orders')
-        .delete()
-        .eq('id', id)
-        .select('id, order_number')
-        .maybeSingle();
+      let lastErrorMessage = 'Failed to delete order.';
 
-      if (error) {
-        res.status(500).json({ error: 'Failed to delete order.' });
-        return;
+      for (const db of clients) {
+        try {
+          const { data: deleted, error } = await db
+            .from('orders')
+            .delete()
+            .eq('id', id)
+            .select('id, order_number')
+            .maybeSingle();
+
+          if (error) {
+            lastErrorMessage = `Failed to delete order (${error.message}).`;
+            continue;
+          }
+
+          if (!deleted) {
+            res.status(404).json({ error: 'Order not found.' });
+            return;
+          }
+
+          res.json({ deleted: true, id: deleted.id, order_number: deleted.order_number });
+          return;
+        } catch (err) {
+          if (err instanceof Error && err.message) {
+            lastErrorMessage = `Failed to delete order (${err.message}).`;
+          }
+        }
       }
 
-      if (!deleted) {
-        res.status(404).json({ error: 'Order not found.' });
-        return;
-      }
-
-      res.json({ deleted: true, id: deleted.id, order_number: deleted.order_number });
+      res.status(500).json({ error: lastErrorMessage });
     }
   );
 
   // List & Moderate Customer Reviews
   adminRouter.get('/reviews', async (req: AuthenticatedAdminRequest, res: Response) => {
-    const db = req.adminSupabase;
-    if (!db) {
+    const clients = getAdminClients(req);
+    if (clients.length === 0) {
       res.status(503).json({
         error: getMissingServerSupabaseConfigMessage() || 'Database not configured.',
       });
@@ -974,42 +1029,53 @@ export function createApiApp(): express.Express {
     const safeQ = rawQ.replace(/[,().*%\\]/g, '').trim().slice(0, 60);
     const statusParam = String(req.query.status || '').trim();
 
-    let query = db
-      .from('reviews')
-      .select('id, product_id, customer_name, city, comment, status, created_at, updated_at')
-      .order('created_at', { ascending: false })
-      .limit(300);
+    let lastErrorMessage = 'Failed to load reviews.';
 
-    if (
-      statusParam &&
-      statusParam !== 'all' &&
-      VALID_REVIEW_STATUSES.includes(statusParam as ReviewStatus)
-    ) {
-      query = query.eq('status', statusParam);
+    for (const db of clients) {
+      try {
+        let query = db
+          .from('reviews')
+          .select('id, product_id, customer_name, city, comment, status, created_at, updated_at')
+          .order('created_at', { ascending: false })
+          .limit(300);
+
+        if (
+          statusParam &&
+          statusParam !== 'all' &&
+          VALID_REVIEW_STATUSES.includes(statusParam as ReviewStatus)
+        ) {
+          query = query.eq('status', statusParam);
+        }
+
+        if (safeQ) {
+          query = query.or(
+            `customer_name.ilike.%${safeQ}%,city.ilike.%${safeQ}%,comment.ilike.%${safeQ}%`
+          );
+        }
+
+        const { data, error } = await query;
+        if (!error) {
+          res.json({
+            reviews: ((data || []) as ReviewDbRow[]).map(mapReviewRow),
+          });
+          return;
+        }
+        lastErrorMessage = `Failed to load reviews (${error.message}).`;
+      } catch (err) {
+        if (err instanceof Error && err.message) {
+          lastErrorMessage = `Failed to load reviews (${err.message}).`;
+        }
+      }
     }
 
-    if (safeQ) {
-      query = query.or(
-        `customer_name.ilike.%${safeQ}%,city.ilike.%${safeQ}%,comment.ilike.%${safeQ}%`
-      );
-    }
-
-    const { data, error } = await query;
-    if (error) {
-      res.status(500).json({ error: `Failed to load reviews: ${error.message}` });
-      return;
-    }
-
-    res.json({
-      reviews: ((data || []) as ReviewDbRow[]).map(mapReviewRow),
-    });
+    res.status(500).json({ error: lastErrorMessage });
   });
 
   adminRouter.patch(
     '/reviews/:id/status',
     async (req: AuthenticatedAdminRequest, res: Response) => {
-      const db = req.adminSupabase;
-      if (!db) {
+      const clients = getAdminClients(req);
+      if (clients.length === 0) {
         res.status(503).json({
           error: getMissingServerSupabaseConfigMessage() || 'Database not configured.',
         });
@@ -1031,35 +1097,48 @@ export function createApiApp(): express.Express {
         return;
       }
 
-      const { data: updated, error } = await db
-        .from('reviews')
-        .update({
-          status: nextStatus,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', id)
-        .select('id, product_id, customer_name, city, comment, status, created_at, updated_at')
-        .maybeSingle();
+      let lastErrorMessage = 'Failed to update review status.';
 
-      if (error) {
-        res.status(500).json({ error: 'Failed to update review status.' });
-        return;
+      for (const db of clients) {
+        try {
+          const { data: updated, error } = await db
+            .from('reviews')
+            .update({
+              status: nextStatus,
+              updated_at: new Date().toISOString(),
+            })
+            .eq('id', id)
+            .select('id, product_id, customer_name, city, comment, status, created_at, updated_at')
+            .maybeSingle();
+
+          if (error) {
+            lastErrorMessage = `Failed to update review status (${error.message}).`;
+            continue;
+          }
+
+          if (!updated) {
+            res.status(404).json({ error: 'Review not found.' });
+            return;
+          }
+
+          res.json({ review: mapReviewRow(updated as ReviewDbRow) });
+          return;
+        } catch (err) {
+          if (err instanceof Error && err.message) {
+            lastErrorMessage = `Failed to update review status (${err.message}).`;
+          }
+        }
       }
 
-      if (!updated) {
-        res.status(404).json({ error: 'Review not found.' });
-        return;
-      }
-
-      res.json({ review: mapReviewRow(updated as ReviewDbRow) });
+      res.status(500).json({ error: lastErrorMessage });
     }
   );
 
   adminRouter.delete(
     '/reviews/:id',
     async (req: AuthenticatedAdminRequest, res: Response) => {
-      const db = req.adminSupabase;
-      if (!db) {
+      const clients = getAdminClients(req);
+      if (clients.length === 0) {
         res.status(503).json({
           error: getMissingServerSupabaseConfigMessage() || 'Database not configured.',
         });
@@ -1072,24 +1151,37 @@ export function createApiApp(): express.Express {
         return;
       }
 
-      const { data: deleted, error } = await db
-        .from('reviews')
-        .delete()
-        .eq('id', id)
-        .select('id')
-        .maybeSingle();
+      let lastErrorMessage = 'Failed to delete review.';
 
-      if (error) {
-        res.status(500).json({ error: 'Failed to delete review.' });
-        return;
+      for (const db of clients) {
+        try {
+          const { data: deleted, error } = await db
+            .from('reviews')
+            .delete()
+            .eq('id', id)
+            .select('id')
+            .maybeSingle();
+
+          if (error) {
+            lastErrorMessage = `Failed to delete review (${error.message}).`;
+            continue;
+          }
+
+          if (!deleted) {
+            res.status(404).json({ error: 'Review not found.' });
+            return;
+          }
+
+          res.json({ deleted: true, id: deleted.id });
+          return;
+        } catch (err) {
+          if (err instanceof Error && err.message) {
+            lastErrorMessage = `Failed to delete review (${err.message}).`;
+          }
+        }
       }
 
-      if (!deleted) {
-        res.status(404).json({ error: 'Review not found.' });
-        return;
-      }
-
-      res.json({ deleted: true, id: deleted.id });
+      res.status(500).json({ error: lastErrorMessage });
     }
   );
 
@@ -1187,35 +1279,46 @@ export function createApiApp(): express.Express {
 
   // List Products
   adminRouter.get('/products', async (req: AuthenticatedAdminRequest, res: Response) => {
-    const db = req.adminSupabase;
-    if (!db) {
+    const clients = getAdminClients(req);
+    if (clients.length === 0) {
       res.status(503).json({
         error: getMissingServerSupabaseConfigMessage() || 'Database not configured.',
       });
       return;
     }
 
-    const { data, error } = await db
-      .from('products')
-      .select(
-        'id, slug, title, tagline, description, features, specifications, box_contents, how_to_use, compatibility, images, offers, price_single_pkr, price_bundle_pkr, bundle_savings_pkr, is_active, created_at, updated_at'
-      )
-      .order('created_at', { ascending: true });
+    let lastErrorMessage = 'Failed to load products.';
 
-    if (error) {
-      res.status(500).json({ error: 'Failed to load products.' });
-      return;
+    for (const db of clients) {
+      try {
+        const { data, error } = await db
+          .from('products')
+          .select(
+            'id, slug, title, tagline, description, features, specifications, box_contents, how_to_use, compatibility, images, offers, price_single_pkr, price_bundle_pkr, bundle_savings_pkr, is_active, created_at, updated_at'
+          )
+          .order('created_at', { ascending: true });
+
+        if (!error) {
+          res.json({ products: data || [] });
+          return;
+        }
+        lastErrorMessage = `Failed to load products (${error.message}).`;
+      } catch (err) {
+        if (err instanceof Error && err.message) {
+          lastErrorMessage = `Failed to load products (${err.message}).`;
+        }
+      }
     }
 
-    res.json({ products: data || [] });
+    res.status(500).json({ error: lastErrorMessage });
   });
 
   // Update Product Details, Images, Pricing, and Active Status
   adminRouter.patch(
     '/products/:id',
     async (req: AuthenticatedAdminRequest, res: Response) => {
-      const db = req.adminSupabase;
-      if (!db) {
+      const clients = getAdminClients(req);
+      if (clients.length === 0) {
         res.status(503).json({
           error: getMissingServerSupabaseConfigMessage() || 'Database not configured.',
         });
@@ -1320,37 +1423,50 @@ export function createApiApp(): express.Express {
         },
       ];
 
-      const { data: updated, error } = await db
-        .from('products')
-        .update({
-          title,
-          tagline,
-          description,
-          price_single_pkr: priceSingle,
-          price_bundle_pkr: priceBundle,
-          bundle_savings_pkr: bundleSavings,
-          offers: updatedOffers,
-          images: cleanImages,
-          is_active: isActive,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', id)
-        .select(
-          'id, slug, title, tagline, description, features, specifications, box_contents, how_to_use, compatibility, images, offers, price_single_pkr, price_bundle_pkr, bundle_savings_pkr, is_active, created_at, updated_at'
-        )
-        .maybeSingle();
+      let lastErrorMessage = 'Failed to update product.';
 
-      if (error) {
-        res.status(500).json({ error: 'Failed to update product.' });
-        return;
+      for (const db of clients) {
+        try {
+          const { data: updated, error } = await db
+            .from('products')
+            .update({
+              title,
+              tagline,
+              description,
+              price_single_pkr: priceSingle,
+              price_bundle_pkr: priceBundle,
+              bundle_savings_pkr: bundleSavings,
+              offers: updatedOffers,
+              images: cleanImages,
+              is_active: isActive,
+              updated_at: new Date().toISOString(),
+            })
+            .eq('id', id)
+            .select(
+              'id, slug, title, tagline, description, features, specifications, box_contents, how_to_use, compatibility, images, offers, price_single_pkr, price_bundle_pkr, bundle_savings_pkr, is_active, created_at, updated_at'
+            )
+            .maybeSingle();
+
+          if (error) {
+            lastErrorMessage = `Failed to update product (${error.message}).`;
+            continue;
+          }
+
+          if (!updated) {
+            res.status(404).json({ error: 'Product not found.' });
+            return;
+          }
+
+          res.json({ product: updated });
+          return;
+        } catch (err) {
+          if (err instanceof Error && err.message) {
+            lastErrorMessage = `Failed to update product (${err.message}).`;
+          }
+        }
       }
 
-      if (!updated) {
-        res.status(404).json({ error: 'Product not found.' });
-        return;
-      }
-
-      res.json({ product: updated });
+      res.status(500).json({ error: lastErrorMessage });
     }
   );
 

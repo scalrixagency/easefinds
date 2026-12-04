@@ -12,7 +12,16 @@ import { useCallback, useEffect, useState } from 'react';
 import { formatPkr } from '../../data/product';
 import { supabaseClient } from '../../lib/supabaseClient';
 import type { LiveProductRecord, ProductImage } from '../../types/store';
-import { adminFetch } from '../api';
+import { AdminApiError, adminFetch } from '../api';
+
+function shouldFallbackToDirectSupabase(apiErr: unknown): boolean {
+  const msg = apiErr instanceof Error ? apiErr.message : '';
+  return (
+    msg.startsWith('Unexpected server response') ||
+    msg.includes('Failed to fetch') ||
+    (apiErr instanceof AdminApiError && apiErr.status >= 500)
+  );
+}
 
 async function fetchProductsDirect(): Promise<LiveProductRecord[]> {
   if (!supabaseClient) {
@@ -72,11 +81,7 @@ export function ProductsView() {
         );
         list = res.products || [];
       } catch (apiErr) {
-        const msg = apiErr instanceof Error ? apiErr.message : '';
-        if (
-          msg.startsWith('Unexpected server response') ||
-          msg.includes('Failed to fetch')
-        ) {
+        if (shouldFallbackToDirectSupabase(apiErr) && supabaseClient) {
           list = await fetchProductsDirect();
         } else {
           throw apiErr;
@@ -181,12 +186,7 @@ export function ProductsView() {
         );
         updated = res.product;
       } catch (apiErr) {
-        const msg = apiErr instanceof Error ? apiErr.message : '';
-        if (
-          (msg.startsWith('Unexpected server response') ||
-            msg.includes('Failed to fetch')) &&
-          supabaseClient
-        ) {
+        if (shouldFallbackToDirectSupabase(apiErr) && supabaseClient) {
           const updatedOffers = [
             {
               id: 'single',

@@ -3,8 +3,17 @@ import { useCallback, useEffect, useState } from 'react';
 import { formatPkr } from '../../data/product';
 import { supabaseClient } from '../../lib/supabaseClient';
 import type { OrderRecord, OrderStatus } from '../../types/store';
-import { adminFetch } from '../api';
+import { AdminApiError, adminFetch } from '../api';
 import { OrderStatusBadge } from '../components/StatusBadge';
+
+function shouldFallbackToDirectSupabase(apiErr: unknown): boolean {
+  const msg = apiErr instanceof Error ? apiErr.message : '';
+  return (
+    msg.startsWith('Unexpected server response') ||
+    msg.includes('Failed to fetch') ||
+    (apiErr instanceof AdminApiError && apiErr.status >= 500)
+  );
+}
 
 const ALL_STATUSES: OrderStatus[] = [
   'New',
@@ -50,15 +59,18 @@ async function fetchOrdersDirectFromSupabase(
     })(),
   ]);
 
-  if (countError || listRes.error) {
+  if (listRes.error) {
     throw new Error(
-      listRes.error?.message || countError?.message || 'Failed to load orders.'
+      listRes.error.message || countError?.message || 'Failed to load orders.'
     );
   }
 
   return {
     orders: (listRes.data || []) as OrderRecord[],
-    totalCount: totalCount ?? 0,
+    totalCount:
+      !countError && typeof totalCount === 'number'
+        ? totalCount
+        : (listRes.data || []).length,
   };
 }
 
@@ -90,8 +102,7 @@ export function OrdersView() {
         setOrders(res.orders || []);
         setTotalCount(res.totalCount ?? (res.orders || []).length);
       } catch (apiErr) {
-        const msg = apiErr instanceof Error ? apiErr.message : '';
-        if (msg.startsWith('Unexpected server response') || msg.includes('Failed to fetch')) {
+        if (shouldFallbackToDirectSupabase(apiErr) && supabaseClient) {
           const direct = await fetchOrdersDirectFromSupabase(searchQ, statusFilter);
           setOrders(direct.orders);
           setTotalCount(direct.totalCount);
@@ -129,11 +140,7 @@ export function OrdersView() {
         );
         updatedOrder = res.order;
       } catch (apiErr) {
-        const msg = apiErr instanceof Error ? apiErr.message : '';
-        if (
-          (msg.startsWith('Unexpected server response') || msg.includes('Failed to fetch')) &&
-          supabaseClient
-        ) {
+        if (shouldFallbackToDirectSupabase(apiErr) && supabaseClient) {
           const { data, error: sbErr } = await supabaseClient
             .from('orders')
             .update({ status: nextStatus, updated_at: new Date().toISOString() })
@@ -175,11 +182,7 @@ export function OrdersView() {
           method: 'DELETE',
         });
       } catch (apiErr) {
-        const msg = apiErr instanceof Error ? apiErr.message : '';
-        if (
-          (msg.startsWith('Unexpected server response') || msg.includes('Failed to fetch')) &&
-          supabaseClient
-        ) {
+        if (shouldFallbackToDirectSupabase(apiErr) && supabaseClient) {
           const { error: sbErr } = await supabaseClient
             .from('orders')
             .delete()
