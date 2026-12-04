@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { NextFunction, Request, Response } from 'express';
 import {
+  createAuthenticatedUserClient,
   createUserScopedClient,
   getAuthorizedAdminEmail,
   getMissingServerSupabaseConfigMessage,
@@ -10,6 +11,7 @@ import {
 export interface AuthenticatedAdminRequest extends Request {
   adminEmail?: string;
   adminSupabase?: SupabaseClient;
+  adminUserSupabase?: SupabaseClient;
 }
 
 export async function requireAuthorizedAdmin(
@@ -65,6 +67,7 @@ export async function requireAuthorizedAdmin(
 
     req.adminEmail = userEmail;
     req.adminSupabase = scopedClient;
+    req.adminUserSupabase = createAuthenticatedUserClient(token) || undefined;
     next();
   } catch {
     res.status(500).json({ error: 'Failed to verify admin authentication.' });

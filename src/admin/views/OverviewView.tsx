@@ -12,7 +12,7 @@ import { Link } from 'react-router-dom';
 import { formatPkr } from '../../data/product';
 import { supabaseClient } from '../../lib/supabaseClient';
 import type { OrderRecord } from '../../types/store';
-import { adminFetch } from '../api';
+import { AdminApiError, adminFetch } from '../api';
 import { OrderStatusBadge } from '../components/StatusBadge';
 
 interface OverviewResponse {
@@ -92,10 +92,11 @@ export function OverviewView() {
         setData(res);
       } catch (apiErr) {
         const msg = apiErr instanceof Error ? apiErr.message : '';
-        if (
+        const isServerOrProxyFailure =
           msg.startsWith('Unexpected server response') ||
-          msg.includes('Failed to fetch')
-        ) {
+          msg.includes('Failed to fetch') ||
+          (apiErr instanceof AdminApiError && apiErr.status >= 500);
+        if (isServerOrProxyFailure && supabaseClient) {
           const direct = await fetchOverviewDirectFromSupabase();
           setData(direct);
         } else {

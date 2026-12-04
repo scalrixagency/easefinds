@@ -225,6 +225,11 @@ export function createUserScopedClient(accessToken: string): SupabaseClient | nu
   return safeCreateClient(url, publicKey, accessToken);
 }
 
+export function createAuthenticatedUserClient(accessToken: string): SupabaseClient | null {
+  const { url, publicKey } = resolveSupabaseCredentials();
+  return safeCreateClient(url, publicKey, accessToken);
+}
+
 export interface ServerConfigStatus {
   supabaseUrlConfigured: boolean;
   supabaseConfigured: boolean;

@@ -1095,44 +1095,94 @@ export function createApiApp(): express.Express {
 
   // Admin Overview Metrics + Recent Orders
   adminRouter.get('/overview', async (req: AuthenticatedAdminRequest, res: Response) => {
-    const db = req.adminSupabase;
-    if (!db) {
+    const clients = [req.adminSupabase, req.adminUserSupabase].filter(
+      (client, index, arr): client is NonNullable<typeof client> =>
+        Boolean(client) && arr.indexOf(client) === index
+    );
+
+    if (clients.length === 0) {
       res.status(503).json({
         error: getMissingServerSupabaseConfigMessage() || 'Database not configured.',
       });
       return;
     }
 
-    const [totalRes, newRes, deliveredRes, recentRes] = await Promise.all([
-      db.from('orders').select('id', { count: 'exact', head: true }),
-      db
-        .from('orders')
-        .select('id', { count: 'exact', head: true })
-        .eq('status', 'New'),
-      db
-        .from('orders')
-        .select('id', { count: 'exact', head: true })
-        .eq('status', 'Delivered'),
-      db
-        .from('orders')
-        .select(
-          'id, order_number, product_title, offer_label, quantity, total_pieces, total_pkr, customer_name, customer_phone, city, status, created_at'
-        )
-        .order('created_at', { ascending: false })
-        .limit(5),
-    ]);
+    let lastErrorMessage = 'Failed to load admin overview.';
 
-    if (totalRes.error || newRes.error || deliveredRes.error || recentRes.error) {
-      res.status(500).json({ error: 'Failed to load admin overview.' });
-      return;
+    for (const db of clients) {
+      try {
+        const [totalRes, newRes, deliveredRes, recentRes] = await Promise.all([
+          db.from('orders').select('id', { count: 'exact', head: true }),
+          db
+            .from('orders')
+            .select('id', { count: 'exact', head: true })
+            .eq('status', 'New'),
+          db
+            .from('orders')
+            .select('id', { count: 'exact', head: true })
+            .eq('status', 'Delivered'),
+          db
+            .from('orders')
+            .select(
+              'id, order_number, product_title, offer_label, quantity, total_pieces, total_pkr, customer_name, customer_phone, city, status, created_at'
+            )
+            .order('created_at', { ascending: false })
+            .limit(5),
+        ]);
+
+        if (!totalRes.error && !newRes.error && !deliveredRes.error && !recentRes.error) {
+          res.json({
+            totalOrders: totalRes.count ?? 0,
+            newOrders: newRes.count ?? 0,
+            deliveredOrders: deliveredRes.count ?? 0,
+            recentOrders: recentRes.data || [],
+          });
+          return;
+        }
+
+        // Fallback when HEAD count queries fail while SELECT on orders works
+        const [statusRowsRes, fallbackRecentRes] = await Promise.all([
+          db.from('orders').select('status'),
+          recentRes.error
+            ? db
+                .from('orders')
+                .select(
+                  'id, order_number, product_title, offer_label, quantity, total_pieces, total_pkr, customer_name, customer_phone, city, status, created_at'
+                )
+                .order('created_at', { ascending: false })
+                .limit(5)
+            : Promise.resolve(recentRes),
+        ]);
+
+        if (!statusRowsRes.error && !fallbackRecentRes.error) {
+          const rows = (statusRowsRes.data || []) as Array<{ status?: string }>;
+          res.json({
+            totalOrders: rows.length,
+            newOrders: rows.filter((r) => r.status === 'New').length,
+            deliveredOrders: rows.filter((r) => r.status === 'Delivered').length,
+            recentOrders: fallbackRecentRes.data || [],
+          });
+          return;
+        }
+
+        const firstErr =
+          recentRes.error ||
+          totalRes.error ||
+          newRes.error ||
+          deliveredRes.error ||
+          statusRowsRes.error ||
+          fallbackRecentRes.error;
+        if (firstErr?.message) {
+          lastErrorMessage = `Failed to load admin overview (${firstErr.message}).`;
+        }
+      } catch (err) {
+        if (err instanceof Error && err.message) {
+          lastErrorMessage = `Failed to load admin overview (${err.message}).`;
+        }
+      }
     }
 
-    res.json({
-      totalOrders: totalRes.count ?? 0,
-      newOrders: newRes.count ?? 0,
-      deliveredOrders: deliveredRes.count ?? 0,
-      recentOrders: recentRes.data || [],
-    });
+    res.status(500).json({ error: lastErrorMessage });
   });
 
   // List Products
