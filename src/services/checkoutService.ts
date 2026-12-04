@@ -81,9 +81,11 @@ async function submitOrderViaSupabaseRpc(
     if (row.created_at) placedAtIso = row.created_at;
   }
 
+  const orderReference = orderReferences.join(', ');
   return {
-    orderReference: orderReferences.join(', '),
+    orderReference,
     orderReferences,
+    metaEventId: `purchase_${orderReferences.join('_')}`,
     placedAtIso,
     totalPkr: grandTotalPkr,
     customer: cleanCustomer,
@@ -141,12 +143,14 @@ export async function submitOrder(
     (sum, item) => sum + item.unitPricePkr * item.quantity,
     0
   );
+  const resolvedReferences = Array.isArray(data.orderReferences)
+    ? data.orderReferences
+    : [data.orderReference];
 
   return {
     orderReference: data.orderReference,
-    orderReferences: Array.isArray(data.orderReferences)
-      ? data.orderReferences
-      : [data.orderReference],
+    orderReferences: resolvedReferences,
+    metaEventId: data.metaEventId || `purchase_${resolvedReferences.join('_')}`,
     placedAtIso: data.placedAtIso || new Date().toISOString(),
     totalPkr: typeof data.totalPkr === 'number' ? data.totalPkr : fallbackTotal,
     customer: {

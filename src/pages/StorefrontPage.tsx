@@ -268,7 +268,13 @@ export function StorefrontPage() {
         ? Math.round(purchaseTotalPkr / totalPiecesOrdered)
         : singleOffer.pricePkr;
 
+    const fallbackEventId =
+      confirmation.orderReferences && confirmation.orderReferences.length > 0
+        ? `purchase_${confirmation.orderReferences.join('_')}`
+        : `purchase_${confirmation.orderReference}`;
+
     trackPurchase({
+      eventId: confirmation.metaEventId || fallbackEventId,
       orderId: confirmation.orderReference,
       contentId: liveProduct?.id || PRODUCT_DATA.id,
       contentName: activeTitle,

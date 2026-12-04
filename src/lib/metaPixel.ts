@@ -61,6 +61,7 @@ export function trackAddToCart(params: {
 }
 
 export function trackPurchase(params: {
+  eventId?: string;
   orderId: string;
   contentId: string;
   contentName: string;
@@ -68,20 +69,26 @@ export function trackPurchase(params: {
   unitPricePkr: number;
   totalPkr: number;
 }): void {
-  safeFbq('track', 'Purchase', {
-    order_id: params.orderId,
-    content_ids: [params.contentId],
-    content_name: params.contentName,
-    content_type: 'product',
-    num_items: params.quantity,
-    contents: [
-      {
-        id: params.contentId,
-        quantity: params.quantity,
-        item_price: params.unitPricePkr,
-      },
-    ],
-    value: params.totalPkr,
-    currency: 'PKR',
-  });
+  const dedupEventId = params.eventId || `purchase_${params.orderId}`;
+  safeFbq(
+    'track',
+    'Purchase',
+    {
+      order_id: params.orderId,
+      content_ids: [params.contentId],
+      content_name: params.contentName,
+      content_type: 'product',
+      num_items: params.quantity,
+      contents: [
+        {
+          id: params.contentId,
+          quantity: params.quantity,
+          item_price: params.unitPricePkr,
+        },
+      ],
+      value: params.totalPkr,
+      currency: 'PKR',
+    },
+    { eventID: dedupEventId }
+  );
 }

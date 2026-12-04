@@ -9,9 +9,12 @@ import {
 } from './server/authMiddleware.ts';
 import {
   getServerConfigStatus,
-  supabaseAdmin,
-  supabasePublic,
+  getServerSupabaseClients,
 } from './server/supabase.ts';
+import {
+  sendMetaCapiOrderDeliveredEvent,
+  sendMetaCapiPurchaseEvent,
+} from './server/metaCapi.ts';
 
 dotenv.config();
 
@@ -111,7 +114,8 @@ async function startServer() {
   // =========================================================================
   app.get('/api/health', async (_req: Request, res: Response) => {
     const config = getServerConfigStatus();
-    const client = supabaseAdmin || supabasePublic;
+    const { admin, pub } = getServerSupabaseClients();
+    const client = admin || pub;
 
     let supabaseReachable = false;
     let schemaReady = false;
@@ -151,7 +155,8 @@ async function startServer() {
   // Public Storefront: Read Active Product
   // =========================================================================
   app.get('/api/product', async (_req: Request, res: Response) => {
-    const client = supabaseAdmin || supabasePublic;
+    const { admin, pub } = getServerSupabaseClients();
+    const client = admin || pub;
     if (!client) {
       res.json({ configured: false, product: null });
       return;
@@ -183,7 +188,10 @@ async function startServer() {
   // Public Checkout: Submit Cash on Delivery Order (Server-Validated)
   // =========================================================================
   app.post('/api/orders', async (req: Request, res: Response) => {
-    if (!supabaseAdmin && !supabasePublic) {
+    const { admin: activeAdminClient, pub: activePublicClient } =
+      getServerSupabaseClients();
+
+    if (!activeAdminClient && !activePublicClient) {
       res.status(503).json({
         error:
           'Order service is not configured yet. Please check your Supabase environment variables.',
@@ -262,8 +270,8 @@ async function startServer() {
     }
 
     // Path A: Direct server insert when SUPABASE_SERVICE_ROLE_KEY is configured
-    if (supabaseAdmin) {
-      const { data: product, error: productError } = await supabaseAdmin
+    if (activeAdminClient) {
+      const { data: product, error: productError } = await activeAdminClient
         .from('products')
         .select(
           'id, slug, title, offers, price_single_pkr, price_bundle_pkr, bundle_savings_pkr, is_active'
@@ -288,6 +296,7 @@ async function startServer() {
       const offers = resolveProductOffers(product as ProductDbRow);
       const rowsToInsert = [];
       let grandTotalPkr = 0;
+      let totalPiecesOrdered = 0;
 
       for (const item of cleanItems) {
         const matchedOffer = offers.find((o) => o.id === item.offerId);
@@ -296,7 +305,9 @@ async function startServer() {
           return;
         }
         const lineTotal = matchedOffer.pricePkr * item.quantity;
+        const linePieces = matchedOffer.pieces * item.quantity;
         grandTotalPkr += lineTotal;
+        totalPiecesOrdered += linePieces;
         rowsToInsert.push({
           order_number: generateOrderNumber(),
           product_id: product.id,
@@ -305,7 +316,7 @@ async function startServer() {
           offer_label: matchedOffer.label,
           pieces_per_offer: matchedOffer.pieces,
           quantity: item.quantity,
-          total_pieces: matchedOffer.pieces * item.quantity,
+          total_pieces: linePieces,
           unit_price_pkr: matchedOffer.pricePkr,
           total_pkr: lineTotal,
           customer_name: fullName,
@@ -317,7 +328,7 @@ async function startServer() {
         });
       }
 
-      const { data: insertedOrders, error: insertError } = await supabaseAdmin
+      const { data: insertedOrders, error: insertError } = await activeAdminClient
         .from('orders')
         .insert(rowsToInsert)
         .select('id, order_number, total_pkr, created_at');
@@ -330,9 +341,28 @@ async function startServer() {
       }
 
       const orderReferences = insertedOrders.map((o) => o.order_number);
+      const orderReference = orderReferences.join(', ');
+      const metaEventId = `purchase_${orderReferences.join('_')}`;
+
+      try {
+        await sendMetaCapiPurchaseEvent({
+          eventId: metaEventId,
+          orderReference,
+          productId: product.id,
+          productTitle: product.title,
+          totalPkr: grandTotalPkr,
+          totalPieces: totalPiecesOrdered,
+          customer: { fullName, phone, city },
+          req,
+        });
+      } catch {
+        // Meta CAPI errors must never fail order placement
+      }
+
       res.status(201).json({
-        orderReference: orderReferences.join(', '),
+        orderReference,
         orderReferences,
+        metaEventId,
         placedAtIso: insertedOrders[0].created_at,
         totalPkr: grandTotalPkr,
         customer: { fullName, phone, city, address },
@@ -340,13 +370,14 @@ async function startServer() {
       return;
     }
 
-    // Path B: Validated Postgres RPC using the publishable key when service role is not set
+    // Path B: Validated Postgres RPC using the anon/publishable key when service role is not set
     const orderReferences: string[] = [];
     let grandTotalPkr = 0;
+    let totalPiecesOrdered = 0;
     let placedAtIso = new Date().toISOString();
 
     for (const item of cleanItems) {
-      const { data: rpcData, error: rpcError } = await supabasePublic!.rpc(
+      const { data: rpcData, error: rpcError } = await activePublicClient!.rpc(
         'place_cod_order',
         {
           p_customer_name: fullName,
@@ -386,14 +417,34 @@ async function startServer() {
 
       orderReferences.push(record.order_number);
       grandTotalPkr += Number(record.total_pkr || 0);
+      totalPiecesOrdered += (item.offerId === 'bundle-2' ? 2 : 1) * item.quantity;
       if (record.created_at) {
         placedAtIso = record.created_at;
       }
     }
 
+    const orderReference = orderReferences.join(', ');
+    const metaEventId = `purchase_${orderReferences.join('_')}`;
+
+    try {
+      await sendMetaCapiPurchaseEvent({
+        eventId: metaEventId,
+        orderReference,
+        productId: 'automatic-water-dispenser-pump',
+        productTitle: 'Automatic Water Dispenser Pump',
+        totalPkr: grandTotalPkr,
+        totalPieces: totalPiecesOrdered,
+        customer: { fullName, phone, city },
+        req,
+      });
+    } catch {
+      // Meta CAPI errors must never fail order placement
+    }
+
     res.status(201).json({
-      orderReference: orderReferences.join(', '),
+      orderReference,
       orderReferences,
+      metaEventId,
       placedAtIso,
       totalPkr: grandTotalPkr,
       customer: {
@@ -495,6 +546,12 @@ async function startServer() {
         return;
       }
 
+      const { data: existingOrder } = await db
+        .from('orders')
+        .select('id, status')
+        .eq('id', id)
+        .maybeSingle();
+
       const { data: updated, error } = await db
         .from('orders')
         .update({
@@ -515,6 +572,25 @@ async function startServer() {
       if (!updated) {
         res.status(404).json({ error: 'Order not found.' });
         return;
+      }
+
+      if (existingOrder?.status !== 'Delivered' && updated.status === 'Delivered') {
+        try {
+          await sendMetaCapiOrderDeliveredEvent({
+            order: {
+              order_number: updated.order_number,
+              product_id: updated.product_id,
+              product_title: updated.product_title,
+              total_pieces: updated.total_pieces,
+              total_pkr: updated.total_pkr,
+              customer_name: updated.customer_name,
+              customer_phone: updated.customer_phone,
+              city: updated.city,
+            },
+          });
+        } catch {
+          // Meta CAPI errors must never break admin order status updates
+        }
       }
 
       res.json({ order: updated });

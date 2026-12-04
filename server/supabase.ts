@@ -6,7 +6,7 @@ dotenv.config();
 export const AUTHORIZED_ADMIN_EMAIL = 'abdunofficial360@gmail.com';
 
 export function isRealEnvValue(value: string | undefined): boolean {
-  const trimmed = (value || '').trim();
+  const trimmed = (value || '').trim().replace(/^['"]|['"]$/g, '');
   if (!trimmed) return false;
   const upper = trimmed.toUpperCase();
   if (
@@ -20,9 +20,22 @@ export function isRealEnvValue(value: string | undefined): boolean {
   return true;
 }
 
-export function normalizeSupabaseUrl(value: string | undefined): string {
+export function cleanEnvValue(value: string | undefined): string {
   const cleaned = (value || '').trim().replace(/^['"]|['"]$/g, '');
-  if (!isRealEnvValue(cleaned)) return '';
+  return isRealEnvValue(cleaned) ? cleaned : '';
+}
+
+export function firstRealEnvValue(...candidates: Array<string | undefined>): string {
+  for (const candidate of candidates) {
+    const cleaned = cleanEnvValue(candidate);
+    if (cleaned) return cleaned;
+  }
+  return '';
+}
+
+export function normalizeSupabaseUrl(value: string | undefined): string {
+  const cleaned = cleanEnvValue(value);
+  if (!cleaned) return '';
 
   let candidate = cleaned;
   if (/^[a-z0-9]{15,30}$/i.test(candidate)) {
@@ -40,6 +53,16 @@ export function normalizeSupabaseUrl(value: string | undefined): string {
   } catch {
     return '';
   }
+}
+
+export function firstValidSupabaseUrl(
+  ...candidates: Array<string | undefined>
+): string {
+  for (const candidate of candidates) {
+    const normalized = normalizeSupabaseUrl(candidate);
+    if (normalized) return normalized;
+  }
+  return '';
 }
 
 function safeCreateClient(
@@ -70,37 +93,90 @@ function safeCreateClient(
 }
 
 export function getAuthorizedAdminEmail(): string {
-  const envEmail = (process.env.ADMIN_AUTHORIZED_EMAIL || '').trim().toLowerCase();
-  if (isRealEnvValue(envEmail)) {
+  const envEmail = cleanEnvValue(process.env.ADMIN_AUTHORIZED_EMAIL).toLowerCase();
+  if (envEmail) {
     return envEmail;
   }
   return AUTHORIZED_ADMIN_EMAIL;
 }
 
-const supabaseUrl = normalizeSupabaseUrl(
-  process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL
-);
-const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-const publishableKey = (
-  process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
-  process.env.VITE_SUPABASE_ANON_KEY ||
-  process.env.SUPABASE_PUBLISHABLE_KEY ||
-  ''
-).trim();
+function resolveSupabaseCredentials(): {
+  url: string;
+  serviceRoleKey: string;
+  publicKey: string;
+} {
+  const url = firstValidSupabaseUrl(
+    process.env.SUPABASE_URL,
+    process.env.VITE_SUPABASE_URL,
+    process.env.NEXT_PUBLIC_SUPABASE_URL
+  );
+  const serviceRoleKey = firstRealEnvValue(
+    process.env.SUPABASE_SERVICE_ROLE_KEY,
+    process.env.SUPABASE_SERVICE_KEY
+  );
+  const publicKey = firstRealEnvValue(
+    process.env.SUPABASE_ANON_KEY,
+    process.env.VITE_SUPABASE_ANON_KEY,
+    process.env.VITE_SUPABASE_PUBLISHABLE_KEY,
+    process.env.SUPABASE_PUBLISHABLE_KEY,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+  );
+  return { url, serviceRoleKey, publicKey };
+}
+
+const initialCreds = resolveSupabaseCredentials();
 
 export const supabaseAdmin: SupabaseClient | null = safeCreateClient(
-  supabaseUrl,
-  serviceRoleKey
+  initialCreds.url,
+  initialCreds.serviceRoleKey
 );
 
 export const supabasePublic: SupabaseClient | null = safeCreateClient(
-  supabaseUrl,
-  publishableKey
+  initialCreds.url,
+  initialCreds.publicKey
 );
 
+let cachedDynamicAdminKey = initialCreds.serviceRoleKey;
+let cachedDynamicAdminUrl = initialCreds.url;
+let dynamicAdminClient: SupabaseClient | null = supabaseAdmin;
+
+let cachedDynamicPublicKey = initialCreds.publicKey;
+let cachedDynamicPublicUrl = initialCreds.url;
+let dynamicPublicClient: SupabaseClient | null = supabasePublic;
+
+export function getServerSupabaseClients(): {
+  admin: SupabaseClient | null;
+  pub: SupabaseClient | null;
+} {
+  const { url, serviceRoleKey, publicKey } = resolveSupabaseCredentials();
+
+  if (
+    url !== cachedDynamicAdminUrl ||
+    serviceRoleKey !== cachedDynamicAdminKey
+  ) {
+    cachedDynamicAdminUrl = url;
+    cachedDynamicAdminKey = serviceRoleKey;
+    dynamicAdminClient = safeCreateClient(url, serviceRoleKey);
+  }
+
+  if (url !== cachedDynamicPublicUrl || publicKey !== cachedDynamicPublicKey) {
+    cachedDynamicPublicUrl = url;
+    cachedDynamicPublicKey = publicKey;
+    dynamicPublicClient = safeCreateClient(url, publicKey);
+  }
+
+  return {
+    admin: dynamicAdminClient,
+    pub: dynamicPublicClient,
+  };
+}
+
 export function createUserScopedClient(accessToken: string): SupabaseClient | null {
-  if (supabaseAdmin) return supabaseAdmin;
-  return safeCreateClient(supabaseUrl, publishableKey, accessToken);
+  const { admin } = getServerSupabaseClients();
+  if (admin) return admin;
+  const { url, publicKey } = resolveSupabaseCredentials();
+  return safeCreateClient(url, publicKey, accessToken);
 }
 
 export interface ServerConfigStatus {
@@ -111,17 +187,24 @@ export interface ServerConfigStatus {
 }
 
 export function getServerConfigStatus(): ServerConfigStatus {
-  const browserUrl = normalizeSupabaseUrl(process.env.VITE_SUPABASE_URL);
-  const browserKey = (
-    process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
-    process.env.VITE_SUPABASE_ANON_KEY ||
-    ''
-  ).trim();
+  const { url } = resolveSupabaseCredentials();
+  const { admin, pub } = getServerSupabaseClients();
+
+  const browserUrl = firstValidSupabaseUrl(
+    process.env.VITE_SUPABASE_URL,
+    process.env.SUPABASE_URL
+  );
+  const browserKey = firstRealEnvValue(
+    process.env.VITE_SUPABASE_PUBLISHABLE_KEY,
+    process.env.VITE_SUPABASE_ANON_KEY,
+    process.env.SUPABASE_ANON_KEY,
+    process.env.SUPABASE_PUBLISHABLE_KEY
+  );
 
   return {
-    supabaseUrlConfigured: Boolean(supabaseUrl),
-    supabaseConfigured: Boolean(supabaseAdmin || supabasePublic),
-    supabaseBrowserConfigured: Boolean(browserUrl && isRealEnvValue(browserKey)),
+    supabaseUrlConfigured: Boolean(url),
+    supabaseConfigured: Boolean(admin || pub),
+    supabaseBrowserConfigured: Boolean(browserUrl && browserKey),
     adminEmailConfigured: isRealEnvValue(getAuthorizedAdminEmail()),
   };
 }

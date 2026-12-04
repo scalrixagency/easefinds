@@ -99,6 +99,7 @@ export interface CheckoutFormData {
 export interface OrderConfirmation {
   orderReference: string;
   orderReferences: string[];
+  metaEventId?: string;
   placedAtIso: string;
   totalPkr: number;
   customer: CheckoutFormData;
