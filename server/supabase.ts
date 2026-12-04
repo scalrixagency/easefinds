@@ -125,6 +125,23 @@ function resolveSupabaseCredentials(): {
   return { url, serviceRoleKey, publicKey };
 }
 
+export function getMissingServerSupabaseConfigMessage(): string {
+  const { url, serviceRoleKey, publicKey } = resolveSupabaseCredentials();
+  const missing: string[] = [];
+
+  if (!url) {
+    missing.push('SUPABASE_URL (or VITE_SUPABASE_URL / NEXT_PUBLIC_SUPABASE_URL)');
+  }
+  if (!serviceRoleKey && !publicKey) {
+    missing.push(
+      'SUPABASE_SERVICE_ROLE_KEY or SUPABASE_ANON_KEY (or VITE_SUPABASE_ANON_KEY / VITE_SUPABASE_PUBLISHABLE_KEY / NEXT_PUBLIC_SUPABASE_ANON_KEY)'
+    );
+  }
+
+  if (missing.length === 0) return '';
+  return `Missing Supabase environment variable: ${missing.join(' and ')}.`;
+}
+
 const initialCreds = resolveSupabaseCredentials();
 
 export const supabaseAdmin: SupabaseClient | null = safeCreateClient(
@@ -192,13 +209,16 @@ export function getServerConfigStatus(): ServerConfigStatus {
 
   const browserUrl = firstValidSupabaseUrl(
     process.env.VITE_SUPABASE_URL,
+    process.env.NEXT_PUBLIC_SUPABASE_URL,
     process.env.SUPABASE_URL
   );
   const browserKey = firstRealEnvValue(
     process.env.VITE_SUPABASE_PUBLISHABLE_KEY,
     process.env.VITE_SUPABASE_ANON_KEY,
-    process.env.SUPABASE_ANON_KEY,
-    process.env.SUPABASE_PUBLISHABLE_KEY
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
+    process.env.SUPABASE_PUBLISHABLE_KEY,
+    process.env.SUPABASE_ANON_KEY
   );
 
   return {

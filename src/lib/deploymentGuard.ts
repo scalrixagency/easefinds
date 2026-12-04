@@ -1,4 +1,5 @@
 declare const __IS_VERCEL_BUILD__: boolean;
+declare const __ALLOWED_STORE_DOMAINS__: string;
 
 export const BLOCKED_DEPLOYMENT_MESSAGE =
   'Ordering is only enabled on the official Vercel store.';
@@ -23,9 +24,15 @@ function isBlockedHostname(hostname: string): boolean {
 }
 
 function getAllowedCustomDomains(): Set<string> {
-  const raw = String(import.meta.env.VITE_ALLOWED_STORE_DOMAINS || '');
+  const rawList = [
+    String(import.meta.env.VITE_ALLOWED_STORE_DOMAINS || ''),
+    typeof __ALLOWED_STORE_DOMAINS__ !== 'undefined' ? __ALLOWED_STORE_DOMAINS__ : '',
+  ]
+    .filter(Boolean)
+    .join(',');
+
   const set = new Set<string>();
-  for (const item of raw.split(',')) {
+  for (const item of rawList.split(',')) {
     const cleaned = item
       .trim()
       .toLowerCase()

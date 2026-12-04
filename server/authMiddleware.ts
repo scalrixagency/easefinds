@@ -3,8 +3,8 @@ import type { NextFunction, Request, Response } from 'express';
 import {
   createUserScopedClient,
   getAuthorizedAdminEmail,
-  supabaseAdmin,
-  supabasePublic,
+  getMissingServerSupabaseConfigMessage,
+  getServerSupabaseClients,
 } from './supabase.ts';
 
 export interface AuthenticatedAdminRequest extends Request {
@@ -18,12 +18,14 @@ export async function requireAuthorizedAdmin(
   next: NextFunction
 ): Promise<void> {
   const authorizedEmail = getAuthorizedAdminEmail();
-  const authVerifier = supabaseAdmin || supabasePublic;
+  const { admin, pub } = getServerSupabaseClients();
+  const authVerifier = admin || pub;
 
   if (!authVerifier || !authorizedEmail) {
     res.status(503).json({
       error:
-        'Admin backend is not configured yet. Check your Supabase URL, Publishable Key, and ADMIN_AUTHORIZED_EMAIL.',
+        getMissingServerSupabaseConfigMessage() ||
+        'Missing ADMIN_AUTHORIZED_EMAIL configuration.',
     });
     return;
   }

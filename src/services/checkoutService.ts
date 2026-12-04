@@ -2,7 +2,10 @@ import {
   BLOCKED_DEPLOYMENT_MESSAGE,
   isOrderDeploymentAllowed,
 } from '../lib/deploymentGuard';
-import { supabaseClient } from '../lib/supabaseClient';
+import {
+  getMissingSupabaseClientConfigMessage,
+  supabaseClient,
+} from '../lib/supabaseClient';
 import type {
   CartItem,
   CheckoutFormData,
@@ -47,7 +50,10 @@ async function submitOrderViaSupabaseRpc(
     throw new Error(BLOCKED_DEPLOYMENT_MESSAGE);
   }
   if (!supabaseClient) {
-    throw new Error('Order service is not configured. Please try again shortly.');
+    throw new Error(
+      getMissingSupabaseClientConfigMessage() ||
+        'Missing Supabase URL or Anon/Publishable Key configuration.'
+    );
   }
 
   const orderReferences: string[] = [];
