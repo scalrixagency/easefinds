@@ -1,0 +1,159 @@
+import { supabaseClient } from '../lib/supabaseClient';
+import type {
+  CartItem,
+  CheckoutFormData,
+  OrderConfirmation,
+} from '../types/store';
+
+export interface CheckoutValidationErrors {
+  fullName?: string;
+  phone?: string;
+  city?: string;
+  address?: string;
+}
+
+export function validateCheckoutForm(data: CheckoutFormData): CheckoutValidationErrors {
+  const errors: CheckoutValidationErrors = {};
+
+  if (!data.fullName.trim() || data.fullName.trim().length < 2) {
+    errors.fullName = 'Please enter your full name.';
+  }
+
+  const normalizedPhone = data.phone.replace(/[\s-]/g, '');
+  if (!/^(\+92|0)?3\d{9}$/.test(normalizedPhone)) {
+    errors.phone = 'Enter a valid Pakistani mobile number (e.g. 03001234567).';
+  }
+
+  if (!data.city.trim() || data.city.trim().length < 2) {
+    errors.city = 'Please enter your delivery city.';
+  }
+
+  if (!data.address.trim() || data.address.trim().length < 8) {
+    errors.address = 'Please enter your complete delivery address.';
+  }
+
+  return errors;
+}
+
+async function submitOrderViaSupabaseRpc(
+  cleanCustomer: CheckoutFormData,
+  items: CartItem[]
+): Promise<OrderConfirmation> {
+  if (!supabaseClient) {
+    throw new Error('Order service is not configured. Please try again shortly.');
+  }
+
+  const orderReferences: string[] = [];
+  let grandTotalPkr = 0;
+  let placedAtIso = new Date().toISOString();
+
+  for (const item of items) {
+    const { data, error } = await supabaseClient.rpc('place_cod_order', {
+      p_customer_name: cleanCustomer.fullName,
+      p_customer_phone: cleanCustomer.phone,
+      p_city: cleanCustomer.city,
+      p_delivery_address: cleanCustomer.address,
+      p_offer_id: item.offerId,
+      p_quantity: item.quantity,
+    });
+
+    if (error) {
+      if (error.code === 'PGRST202' || error.message.includes('place_cod_order')) {
+        throw new Error(
+          'Database order function (place_cod_order) is not installed yet. Please run the SQL setup script in Supabase SQL Editor.'
+        );
+      }
+      throw new Error(error.message || 'Unable to place your order. Please try again.');
+    }
+
+    const row = data as {
+      order_number?: string;
+      total_pkr?: number;
+      created_at?: string;
+    } | null;
+
+    if (!row?.order_number) {
+      throw new Error('Unexpected response while saving your order.');
+    }
+
+    orderReferences.push(row.order_number);
+    grandTotalPkr += Number(row.total_pkr || 0);
+    if (row.created_at) placedAtIso = row.created_at;
+  }
+
+  return {
+    orderReference: orderReferences.join(', '),
+    orderReferences,
+    placedAtIso,
+    totalPkr: grandTotalPkr,
+    customer: cleanCustomer,
+  };
+}
+
+export async function submitOrder(
+  customer: CheckoutFormData,
+  items: CartItem[]
+): Promise<OrderConfirmation> {
+  const cleanCustomer: CheckoutFormData = {
+    fullName: customer.fullName.trim(),
+    phone: customer.phone.trim(),
+    city: customer.city.trim(),
+    address: customer.address.trim(),
+  };
+
+  let response: Response | null = null;
+  try {
+    response = await fetch('/api/orders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        customer: cleanCustomer,
+        items: items.map((item) => ({
+          offerId: item.offerId,
+          quantity: item.quantity,
+        })),
+      }),
+    });
+  } catch {
+    // Network error reaching /api/orders -> try direct Supabase RPC fallback
+    return submitOrderViaSupabaseRpc(cleanCustomer, items);
+  }
+
+  const contentType = response.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    // Static-only host or proxy returned HTML instead of API JSON -> fallback to Supabase RPC
+    return submitOrderViaSupabaseRpc(cleanCustomer, items);
+  }
+
+  const data = (await response.json()) as Partial<OrderConfirmation> & {
+    error?: string;
+  };
+
+  if (!response.ok) {
+    throw new Error(data.error || 'Unable to place your order. Please try again.');
+  }
+
+  if (!data.orderReference) {
+    throw new Error('Order response was incomplete. Please try again.');
+  }
+
+  const fallbackTotal = items.reduce(
+    (sum, item) => sum + item.unitPricePkr * item.quantity,
+    0
+  );
+
+  return {
+    orderReference: data.orderReference,
+    orderReferences: Array.isArray(data.orderReferences)
+      ? data.orderReferences
+      : [data.orderReference],
+    placedAtIso: data.placedAtIso || new Date().toISOString(),
+    totalPkr: typeof data.totalPkr === 'number' ? data.totalPkr : fallbackTotal,
+    customer: {
+      fullName: data.customer?.fullName || cleanCustomer.fullName,
+      phone: data.customer?.phone || cleanCustomer.phone,
+      city: data.customer?.city || cleanCustomer.city,
+      address: data.customer?.address || cleanCustomer.address,
+    },
+  };
+}
