@@ -2,6 +2,10 @@ import { CheckCircle2, Loader2, MessageCircle, PackageOpen, Truck, X } from 'luc
 import { useEffect, useState } from 'react';
 import { buildWhatsAppOrderUrl, formatPkr } from '../data/product';
 import {
+  BLOCKED_DEPLOYMENT_MESSAGE,
+  isOrderDeploymentAllowed,
+} from '../lib/deploymentGuard';
+import {
   type CheckoutValidationErrors,
   submitOrder,
   validateCheckoutForm,
@@ -70,9 +74,16 @@ export function CheckoutModal({
     }
   };
 
+  const deploymentAllowed = isOrderDeploymentAllowed();
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitError(null);
+
+    if (!deploymentAllowed) {
+      setSubmitError(BLOCKED_DEPLOYMENT_MESSAGE);
+      return;
+    }
 
     const validationErrors = validateCheckoutForm(formData);
     if (Object.keys(validationErrors).length > 0) {
@@ -357,12 +368,12 @@ export function CheckoutModal({
               </div>
             </div>
 
-            {submitError && (
+            {(!deploymentAllowed || submitError) && (
               <p
                 className="p-3 rounded-md bg-red-50 border border-red-200 text-xs text-[#B91C1C]"
                 role="alert"
               >
-                {submitError}
+                {submitError || BLOCKED_DEPLOYMENT_MESSAGE}
               </p>
             )}
 

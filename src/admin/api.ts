@@ -1,4 +1,8 @@
 import type { Session } from '@supabase/supabase-js';
+import {
+  BLOCKED_ADMIN_DEPLOYMENT_MESSAGE,
+  isOrderDeploymentAllowed,
+} from '../lib/deploymentGuard';
 import { supabaseClient } from '../lib/supabaseClient';
 
 export const AUTHORIZED_ADMIN_EMAIL = 'abdunofficial360@gmail.com';
@@ -159,6 +163,10 @@ export async function adminFetch<T>(
   path: string,
   options: RequestInit = {}
 ): Promise<T> {
+  if (!isOrderDeploymentAllowed()) {
+    throw new AdminApiError(BLOCKED_ADMIN_DEPLOYMENT_MESSAGE, 403);
+  }
+
   if (!supabaseClient) {
     throw new AdminApiError('Supabase browser client is not configured.', 503);
   }

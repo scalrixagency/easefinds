@@ -1,3 +1,7 @@
+import {
+  BLOCKED_DEPLOYMENT_MESSAGE,
+  isOrderDeploymentAllowed,
+} from '../lib/deploymentGuard';
 import { supabaseClient } from '../lib/supabaseClient';
 import type {
   CartItem,
@@ -39,6 +43,9 @@ async function submitOrderViaSupabaseRpc(
   cleanCustomer: CheckoutFormData,
   items: CartItem[]
 ): Promise<OrderConfirmation> {
+  if (!isOrderDeploymentAllowed()) {
+    throw new Error(BLOCKED_DEPLOYMENT_MESSAGE);
+  }
   if (!supabaseClient) {
     throw new Error('Order service is not configured. Please try again shortly.');
   }
@@ -96,6 +103,10 @@ export async function submitOrder(
   customer: CheckoutFormData,
   items: CartItem[]
 ): Promise<OrderConfirmation> {
+  if (!isOrderDeploymentAllowed()) {
+    throw new Error(BLOCKED_DEPLOYMENT_MESSAGE);
+  }
+
   const cleanCustomer: CheckoutFormData = {
     fullName: customer.fullName.trim(),
     phone: customer.phone.trim(),

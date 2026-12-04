@@ -15,6 +15,10 @@ import {
   sendMetaCapiOrderDeliveredEvent,
   sendMetaCapiPurchaseEvent,
 } from './server/metaCapi.ts';
+import {
+  isVercelDeploymentRequest,
+  requireVercelDeployment,
+} from './server/deploymentGuard.ts';
 
 dotenv.config();
 
@@ -112,16 +116,17 @@ async function startServer() {
   // =========================================================================
   // Health & Config Status
   // =========================================================================
-  app.get('/api/health', async (_req: Request, res: Response) => {
+  app.get('/api/health', async (req: Request, res: Response) => {
     const config = getServerConfigStatus();
     const { admin, pub } = getServerSupabaseClients();
     const client = admin || pub;
+    const deploymentCheck = isVercelDeploymentRequest(req);
 
     let supabaseReachable = false;
     let schemaReady = false;
     let schemaError: string | null = null;
 
-    if (client) {
+    if (client && deploymentCheck.allowed) {
       try {
         const { error: prodErr } = await client
           .from('products')
@@ -140,6 +145,7 @@ async function startServer() {
 
     res.json({
       ok: true,
+      deploymentAllowed: deploymentCheck.allowed,
       config,
       supabaseReachable,
       schemaReady,
@@ -147,14 +153,17 @@ async function startServer() {
     });
   });
 
-  app.get('/api/admin/config-status', (_req: Request, res: Response) => {
-    res.json({ config: getServerConfigStatus() });
+  app.get('/api/admin/config-status', (req: Request, res: Response) => {
+    res.json({
+      config: getServerConfigStatus(),
+      deploymentAllowed: isVercelDeploymentRequest(req).allowed,
+    });
   });
 
   // =========================================================================
   // Public Storefront: Read Active Product
   // =========================================================================
-  app.get('/api/product', async (_req: Request, res: Response) => {
+  app.get('/api/product', requireVercelDeployment, async (_req: Request, res: Response) => {
     const { admin, pub } = getServerSupabaseClients();
     const client = admin || pub;
     if (!client) {
@@ -187,7 +196,7 @@ async function startServer() {
   // =========================================================================
   // Public Checkout: Submit Cash on Delivery Order (Server-Validated)
   // =========================================================================
-  app.post('/api/orders', async (req: Request, res: Response) => {
+  app.post('/api/orders', requireVercelDeployment, async (req: Request, res: Response) => {
     const { admin: activeAdminClient, pub: activePublicClient } =
       getServerSupabaseClients();
 
@@ -460,6 +469,7 @@ async function startServer() {
   // Admin API (Protected by Strict Single-Email Supabase Auth + RLS)
   // =========================================================================
   const adminRouter = express.Router();
+  adminRouter.use(requireVercelDeployment);
   adminRouter.use(requireAuthorizedAdmin);
 
   adminRouter.get('/me', (req: AuthenticatedAdminRequest, res: Response) => {
