@@ -104,6 +104,19 @@ function resolveProductOffers(product: ProductDbRow): OrderOfferInfo[] {
   return parsed.length > 0 ? parsed : defaultOffers;
 }
 
+function isPermissionOrRlsError(
+  err: { code?: string; message?: string } | null | undefined
+): boolean {
+  if (!err) return false;
+  if (err.code === '42501') return true;
+  const msg = (err.message || '').toLowerCase();
+  return (
+    msg.includes('permission denied') ||
+    msg.includes('row-level security') ||
+    msg.includes('insufficient privilege')
+  );
+}
+
 export function createApiApp(): express.Express {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
@@ -189,8 +202,10 @@ export function createApiApp(): express.Express {
   // =========================================================================
   app.get('/api/product', requireVercelDeployment, async (_req: Request, res: Response) => {
     const { admin, pub } = getServerSupabaseClients();
-    const client = admin || pub;
-    if (!client) {
+    const candidates = [admin, pub].filter(
+      (c): c is NonNullable<typeof c> => Boolean(c)
+    );
+    if (candidates.length === 0) {
       res.json({
         configured: false,
         product: null,
@@ -200,22 +215,31 @@ export function createApiApp(): express.Express {
     }
 
     try {
-      const { data, error } = await client
-        .from('products')
-        .select(
-          'id, slug, title, tagline, description, features, specifications, box_contents, how_to_use, compatibility, images, offers, price_single_pkr, price_bundle_pkr, bundle_savings_pkr, is_active'
-        )
-        .eq('is_active', true)
-        .order('created_at', { ascending: true })
-        .limit(1)
-        .maybeSingle();
+      let lastError: { message?: string } | null = null;
+      for (const client of candidates) {
+        const { data, error } = await client
+          .from('products')
+          .select(
+            'id, slug, title, tagline, description, features, specifications, box_contents, how_to_use, compatibility, images, offers, price_single_pkr, price_bundle_pkr, bundle_savings_pkr, is_active'
+          )
+          .eq('is_active', true)
+          .order('created_at', { ascending: true })
+          .limit(1)
+          .maybeSingle();
 
-      if (error) {
-        res.json({ configured: true, product: null, schemaReady: false });
-        return;
+        if (!error) {
+          res.json({ configured: true, product: data || null, schemaReady: true });
+          return;
+        }
+        lastError = error;
       }
 
-      res.json({ configured: true, product: data || null, schemaReady: true });
+      res.json({
+        configured: true,
+        product: null,
+        schemaReady: false,
+        error: lastError?.message,
+      });
     } catch {
       res.json({ configured: true, product: null });
     }
@@ -275,32 +299,48 @@ export function createApiApp(): express.Express {
       return;
     }
 
+    const clients = [admin, pub].filter((c): c is NonNullable<typeof c> => Boolean(c));
     let productId: string | null = null;
-    try {
-      const { data: product } = await client
-        .from('products')
-        .select('id')
-        .eq('is_active', true)
-        .order('created_at', { ascending: true })
-        .limit(1)
-        .maybeSingle();
-      if (product?.id) {
-        productId = product.id;
+    for (const c of clients) {
+      try {
+        const { data: product, error } = await c
+          .from('products')
+          .select('id')
+          .eq('is_active', true)
+          .order('created_at', { ascending: true })
+          .limit(1)
+          .maybeSingle();
+        if (!error && product?.id) {
+          productId = product.id;
+          break;
+        }
+      } catch {
+        // Optional foreign key can remain null if product lookup fails
       }
-    } catch {
-      // Optional foreign key can remain null if product lookup fails
     }
 
-    const { error: insertErr } = await client
-      .from('ratings')
-      .insert({ product_id: productId, rating: rawRating });
+    let activeClient = client;
+    let insertErr: { code?: string; message?: string } | null = null;
+    for (const c of clients) {
+      const resInsert = await c
+        .from('ratings')
+        .insert({ product_id: productId, rating: rawRating });
+      insertErr = resInsert.error;
+      if (!insertErr) {
+        activeClient = c;
+        break;
+      }
+      if (!isPermissionOrRlsError(insertErr)) {
+        break;
+      }
+    }
 
     if (insertErr) {
       res.status(500).json({ error: insertErr.message || 'Unable to save rating.' });
       return;
     }
 
-    const { data: allRows } = await client
+    const { data: allRows } = await activeClient
       .from('ratings')
       .select('rating')
       .order('created_at', { ascending: false })
@@ -378,20 +418,24 @@ export function createApiApp(): express.Express {
       return;
     }
 
+    const clients = [admin, pub].filter((c): c is NonNullable<typeof c> => Boolean(c));
     let productId: string | null = null;
-    try {
-      const { data: product } = await client
-        .from('products')
-        .select('id')
-        .eq('is_active', true)
-        .order('created_at', { ascending: true })
-        .limit(1)
-        .maybeSingle();
-      if (product?.id) {
-        productId = product.id;
+    for (const c of clients) {
+      try {
+        const { data: product, error } = await c
+          .from('products')
+          .select('id')
+          .eq('is_active', true)
+          .order('created_at', { ascending: true })
+          .limit(1)
+          .maybeSingle();
+        if (!error && product?.id) {
+          productId = product.id;
+          break;
+        }
+      } catch {
+        // Optional product reference
       }
-    } catch {
-      // Optional product reference
     }
 
     const newReviewPayload = {
@@ -403,27 +447,30 @@ export function createApiApp(): express.Express {
     };
 
     let insertedRow: ReviewDbRow | null = null;
+    let insertErr: { code?: string; message?: string } | null = null;
+
     if (admin) {
-      const { data: inserted, error: insertErr } = await admin
+      const { data: inserted, error: adminErr } = await admin
         .from('reviews')
         .insert(newReviewPayload)
         .select('id, product_id, customer_name, city, comment, status, created_at')
         .maybeSingle();
 
-      if (insertErr) {
-        res.status(500).json({ error: insertErr.message || 'Unable to submit review.' });
-        return;
-      }
+      insertErr = adminErr;
       insertedRow = (inserted as ReviewDbRow | null) || null;
-    } else {
-      const { error: insertErr } = await client
+    }
+
+    if ((!admin || (insertErr && isPermissionOrRlsError(insertErr))) && pub) {
+      const { error: pubErr } = await pub
         .from('reviews')
         .insert(newReviewPayload);
+      insertErr = pubErr;
+      insertedRow = null;
+    }
 
-      if (insertErr) {
-        res.status(500).json({ error: insertErr.message || 'Unable to submit review.' });
-        return;
-      }
+    if (insertErr) {
+      res.status(500).json({ error: insertErr.message || 'Unable to submit review.' });
+      return;
     }
 
     res.status(201).json({
@@ -529,6 +576,8 @@ export function createApiApp(): express.Express {
 
     // Path A: Direct server insert when SUPABASE_SERVICE_ROLE_KEY is configured
     if (activeAdminClient) {
+      let shouldFallbackToRpc = false;
+
       const { data: product, error: productError } = await activeAdminClient
         .from('products')
         .select(
@@ -540,102 +589,114 @@ export function createApiApp(): express.Express {
         .maybeSingle();
 
       if (productError) {
-        res.status(503).json({
-          error: `Database query failed (${productError.message}). Please apply supabase/schema.sql in Supabase SQL Editor.`,
-        });
-        return;
-      }
-
-      if (!product) {
-        res.status(400).json({ error: 'This product is currently unavailable.' });
-        return;
-      }
-
-      const offers = resolveProductOffers(product as ProductDbRow);
-      const rowsToInsert = [];
-      let grandTotalPkr = 0;
-      let totalPiecesOrdered = 0;
-
-      for (const item of cleanItems) {
-        const matchedOffer = offers.find((o) => o.id === item.offerId);
-        if (!matchedOffer) {
-          res.status(400).json({ error: 'Selected product offer is invalid.' });
+        if (isPermissionOrRlsError(productError)) {
+          // Table grant error on direct products query -> fall through to SECURITY DEFINER RPC
+          shouldFallbackToRpc = true;
+        } else {
+          res.status(503).json({
+            error: `Database query failed (${productError.message}). Please apply supabase/schema.sql in Supabase SQL Editor.`,
+          });
           return;
         }
-        const lineTotal = matchedOffer.pricePkr * item.quantity;
-        const linePieces = matchedOffer.pieces * item.quantity;
-        grandTotalPkr += lineTotal;
-        totalPiecesOrdered += linePieces;
-        rowsToInsert.push({
-          order_number: generateOrderNumber(),
-          product_id: product.id,
-          product_title: product.title,
-          offer_id: matchedOffer.id,
-          offer_label: matchedOffer.label,
-          pieces_per_offer: matchedOffer.pieces,
-          quantity: item.quantity,
-          total_pieces: linePieces,
-          unit_price_pkr: matchedOffer.pricePkr,
-          total_pkr: lineTotal,
-          customer_name: fullName,
-          customer_phone: phone,
-          city,
-          delivery_address: address,
-          payment_method: 'cash_on_delivery',
-          status: 'New',
-        });
       }
 
-      const { data: insertedOrders, error: insertError } = await activeAdminClient
-        .from('orders')
-        .insert(rowsToInsert)
-        .select('id, order_number, total_pkr, created_at');
+      if (!shouldFallbackToRpc) {
+        if (!product) {
+          res.status(400).json({ error: 'This product is currently unavailable.' });
+          return;
+        }
 
-      if (insertError || !insertedOrders || insertedOrders.length === 0) {
-        res.status(500).json({
-          error: 'Unable to save your order right now. Please try again.',
-        });
-        return;
+        const offers = resolveProductOffers(product as ProductDbRow);
+        const rowsToInsert = [];
+        let grandTotalPkr = 0;
+        let totalPiecesOrdered = 0;
+
+        for (const item of cleanItems) {
+          const matchedOffer = offers.find((o) => o.id === item.offerId);
+          if (!matchedOffer) {
+            res.status(400).json({ error: 'Selected product offer is invalid.' });
+            return;
+          }
+          const lineTotal = matchedOffer.pricePkr * item.quantity;
+          const linePieces = matchedOffer.pieces * item.quantity;
+          grandTotalPkr += lineTotal;
+          totalPiecesOrdered += linePieces;
+          rowsToInsert.push({
+            order_number: generateOrderNumber(),
+            product_id: product.id,
+            product_title: product.title,
+            offer_id: matchedOffer.id,
+            offer_label: matchedOffer.label,
+            pieces_per_offer: matchedOffer.pieces,
+            quantity: item.quantity,
+            total_pieces: linePieces,
+            unit_price_pkr: matchedOffer.pricePkr,
+            total_pkr: lineTotal,
+            customer_name: fullName,
+            customer_phone: phone,
+            city,
+            delivery_address: address,
+            payment_method: 'cash_on_delivery',
+            status: 'New',
+          });
+        }
+
+        const { data: insertedOrders, error: insertError } = await activeAdminClient
+          .from('orders')
+          .insert(rowsToInsert)
+          .select('id, order_number, total_pkr, created_at');
+
+        if (insertError && isPermissionOrRlsError(insertError)) {
+          shouldFallbackToRpc = true;
+        } else if (insertError || !insertedOrders || insertedOrders.length === 0) {
+          res.status(500).json({
+            error:
+              insertError?.message ||
+              'Unable to save your order right now. Please try again.',
+          });
+          return;
+        } else {
+          const orderReferences = insertedOrders.map((o) => o.order_number);
+          const orderReference = orderReferences.join(', ');
+          const metaEventId = `purchase_${orderReferences.join('_')}`;
+
+          try {
+            await sendMetaCapiPurchaseEvent({
+              eventId: metaEventId,
+              orderReference,
+              productId: product.id,
+              productTitle: product.title,
+              totalPkr: grandTotalPkr,
+              totalPieces: totalPiecesOrdered,
+              customer: { fullName, phone, city },
+              req,
+            });
+          } catch {
+            // Meta CAPI errors must never fail order placement
+          }
+
+          res.status(201).json({
+            orderReference,
+            orderReferences,
+            metaEventId,
+            placedAtIso: insertedOrders[0].created_at,
+            totalPkr: grandTotalPkr,
+            customer: { fullName, phone, city, address },
+          });
+          return;
+        }
       }
-
-      const orderReferences = insertedOrders.map((o) => o.order_number);
-      const orderReference = orderReferences.join(', ');
-      const metaEventId = `purchase_${orderReferences.join('_')}`;
-
-      try {
-        await sendMetaCapiPurchaseEvent({
-          eventId: metaEventId,
-          orderReference,
-          productId: product.id,
-          productTitle: product.title,
-          totalPkr: grandTotalPkr,
-          totalPieces: totalPiecesOrdered,
-          customer: { fullName, phone, city },
-          req,
-        });
-      } catch {
-        // Meta CAPI errors must never fail order placement
-      }
-
-      res.status(201).json({
-        orderReference,
-        orderReferences,
-        metaEventId,
-        placedAtIso: insertedOrders[0].created_at,
-        totalPkr: grandTotalPkr,
-        customer: { fullName, phone, city, address },
-      });
-      return;
     }
 
-    // Path B: Validated Postgres RPC using the anon/publishable key when service role is not set
+    // Path B: Validated SECURITY DEFINER Postgres RPC (place_cod_order)
+    const rpcClient = activePublicClient || activeAdminClient;
     const orderReferences: string[] = [];
     let grandTotalPkr = 0;
     let totalPiecesOrdered = 0;
     let placedAtIso = new Date().toISOString();
 
     for (const item of cleanItems) {
-      const { data: rpcData, error: rpcError } = await activePublicClient!.rpc(
+      const { data: rpcData, error: rpcError } = await rpcClient!.rpc(
         'place_cod_order',
         {
           p_customer_name: fullName,
@@ -652,7 +713,7 @@ export function createApiApp(): express.Express {
         if (msg.includes('place_cod_order') || rpcError.code === 'PGRST202') {
           res.status(503).json({
             error:
-              'Order placement setup is incomplete: either run supabase/schema.sql (place_cod_order function) in Supabase SQL Editor or set SUPABASE_SERVICE_ROLE_KEY in environment variables.',
+              'Order placement setup is incomplete: either run supabase/schema.sql (place_cod_order function) in Supabase SQL Editor or check SUPABASE_SERVICE_ROLE_KEY in environment variables.',
           });
           return;
         }

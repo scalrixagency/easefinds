@@ -173,19 +173,23 @@ CREATE POLICY "reviews_admin_manage" ON public.reviews
   FOR ALL USING (public.is_authorized_admin())
   WITH CHECK (public.is_authorized_admin());
 
--- Table grants (RLS still enforces row-level access)
-GRANT USAGE ON SCHEMA public TO anon, authenticated;
+-- Table grants (RLS still enforces row-level access for anon/authenticated)
+GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
 
 GRANT SELECT ON public.products TO anon, authenticated;
 GRANT INSERT, UPDATE, DELETE ON public.products TO authenticated;
+GRANT ALL ON public.products TO service_role;
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.orders TO authenticated;
+GRANT ALL ON public.orders TO service_role;
 
 GRANT SELECT, INSERT ON public.ratings TO anon, authenticated;
 GRANT DELETE ON public.ratings TO authenticated;
+GRANT ALL ON public.ratings TO service_role;
 
 GRANT SELECT, INSERT ON public.reviews TO anon, authenticated;
 GRANT UPDATE, DELETE ON public.reviews TO authenticated;
+GRANT ALL ON public.reviews TO service_role;
 
 -- ============================================================================
 -- 6. Secure COD Order Placement Function (RPC)
@@ -321,7 +325,7 @@ END;
 $$;
 
 REVOKE ALL ON FUNCTION public.place_cod_order(text, text, text, text, text, integer) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.place_cod_order(text, text, text, text, text, integer) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.place_cod_order(text, text, text, text, text, integer) TO anon, authenticated, service_role;
 
 -- ============================================================================
 -- 7. Seed Default Product (Idempotent — Preserves Admin Product Edits)
@@ -359,3 +363,6 @@ INSERT INTO public.products (
   200,
   true
 ) ON CONFLICT (slug) DO NOTHING;
+
+-- Refresh PostgREST schema & privilege cache immediately
+NOTIFY pgrst, 'reload schema';

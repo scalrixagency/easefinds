@@ -100,6 +100,31 @@ export function getAuthorizedAdminEmail(): string {
   return AUTHORIZED_ADMIN_EMAIL;
 }
 
+function isServiceRoleKeyCandidate(value: string): boolean {
+  if (!value) return false;
+  if (value.startsWith('sb_publishable_')) return false;
+  if (value.startsWith('sb_secret_')) return true;
+
+  const parts = value.split('.');
+  if (parts.length === 3) {
+    try {
+      const payload = JSON.parse(
+        Buffer.from(parts[1], 'base64url').toString('utf8')
+      ) as { role?: string };
+      if (payload.role === 'anon' || payload.role === 'authenticated') {
+        return false;
+      }
+      if (payload.role === 'service_role') {
+        return true;
+      }
+    } catch {
+      // Non-standard JWT; treat cautiously
+    }
+  }
+
+  return true;
+}
+
 function resolveSupabaseCredentials(): {
   url: string;
   serviceRoleKey: string;
@@ -110,17 +135,21 @@ function resolveSupabaseCredentials(): {
     process.env.VITE_SUPABASE_URL,
     process.env.NEXT_PUBLIC_SUPABASE_URL
   );
-  const serviceRoleKey = firstRealEnvValue(
+  const rawServiceCandidate = firstRealEnvValue(
     process.env.SUPABASE_SERVICE_ROLE_KEY,
     process.env.SUPABASE_SERVICE_KEY
   );
+  const serviceRoleKey = isServiceRoleKeyCandidate(rawServiceCandidate)
+    ? rawServiceCandidate
+    : '';
   const publicKey = firstRealEnvValue(
     process.env.SUPABASE_ANON_KEY,
     process.env.VITE_SUPABASE_ANON_KEY,
     process.env.VITE_SUPABASE_PUBLISHABLE_KEY,
     process.env.SUPABASE_PUBLISHABLE_KEY,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
+    !serviceRoleKey ? rawServiceCandidate : ''
   );
   return { url, serviceRoleKey, publicKey };
 }
