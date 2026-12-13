@@ -1,430 +1,480 @@
-import { Check, ShoppingBag } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowRight,
+  ChevronLeft,
+  ChevronRight,
+  Flame,
+  PackageOpen,
+  SearchX,
+  ShieldCheck,
+  Truck,
+} from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { CartDrawer } from '../components/CartDrawer';
 import { CheckoutModal } from '../components/CheckoutModal';
-import {
-  CustomerReviews,
-  loadStoredRatings,
-  RATINGS_STORAGE_KEY,
-} from '../components/CustomerReviews';
 import { FaqAccordion } from '../components/FaqAccordion';
 import { Footer } from '../components/Footer';
 import { Header } from '../components/Header';
+import { HomeReviewsMarquee } from '../components/HomeReviewsMarquee';
 import { InfoModal } from '../components/InfoModal';
-import { ProductDetailsSections } from '../components/ProductDetailsSections';
-import { ProductGallery } from '../components/ProductGallery';
-import { ProductPurchasePanel } from '../components/ProductPurchasePanel';
+import { ProductCard } from '../components/ProductCard';
+import { ProductMediaImage } from '../components/ProductMediaImage';
 import { WhatsAppFloatingWidget } from '../components/WhatsAppFloatingWidget';
-import {
-  CUSTOMER_FAQS,
-  formatPkr,
-  PRODUCT_DATA,
-  PRODUCT_IMAGES,
-  PRODUCT_OFFERS,
-} from '../data/product';
-import { isOrderDeploymentAllowed } from '../lib/deploymentGuard';
-import {
-  trackAddToCart,
-  trackPurchase,
-  trackViewContent,
-} from '../lib/metaPixel';
-import { supabaseClient } from '../lib/supabaseClient';
-import type {
-  CartItem,
-  LiveProductRecord,
-  ModalInfoType,
-  OrderConfirmation,
-  ProductOffer,
-} from '../types/store';
+import { type CategorySelection, useStore } from '../context/StoreContext';
 
 export function StorefrontPage() {
-  const [liveProduct, setLiveProduct] = useState<LiveProductRecord | null>(null);
+  const {
+    products,
+    storefrontContent,
+    selectedCategory,
+    setSelectedCategory,
+    searchQuery,
+    setSearchQuery,
+    cartItems,
+    cartSubtotalPkr,
+    isCartOpen,
+    setIsCartOpen,
+    checkoutItems,
+    setCheckoutItems,
+    infoModal,
+    setInfoModal,
+    updateCartItemQuantity,
+    removeCartItem,
+    proceedFromCart,
+    handleOrderSuccess,
+    getProductRating,
+  } = useStore();
 
-  const [activeImageIndex, setActiveImageIndex] = useState(0);
-  const [pieceQuantity, setPieceQuantity] = useState(1);
+  const heroSlides = storefrontContent.heroSlides;
+  const categoryList = storefrontContent.categories;
+  const storefrontFaqs = storefrontContent.faqs;
+  const assurances = storefrontContent.assurances;
 
-  const [cartItems, setCartItems] = useState<CartItem[]>([]);
-  const [isCartOpen, setIsCartOpen] = useState(false);
-  const [justAdded, setJustAdded] = useState(false);
+  const leadRating = getProductRating(products[0]?.id || 'automatic-water-dispenser-pump');
 
-  const [checkoutItems, setCheckoutItems] = useState<CartItem[] | null>(null);
-  const [checkoutMode, setCheckoutMode] = useState<'cart' | 'express'>('cart');
-  const [infoModal, setInfoModal] = useState<ModalInfoType>(null);
-  const [ratings, setRatings] = useState<number[]>(() => loadStoredRatings());
-  const hasTrackedViewContentRef = useRef(false);
+  const [activeSlideIdx, setActiveSlideIdx] = useState(0);
 
   useEffect(() => {
-    if (hasTrackedViewContentRef.current) return;
-    hasTrackedViewContentRef.current = true;
-    const baseSingleOffer =
-      PRODUCT_OFFERS.find((o) => o.id === 'single') || PRODUCT_OFFERS[0];
-    trackViewContent({
-      contentId: PRODUCT_DATA.id,
-      contentName: PRODUCT_DATA.title,
-      valuePkr: baseSingleOffer?.pricePkr ?? 1500,
-    });
+    document.title = 'EaseFinds.pk — Useful Finds, Everyday Ease.';
   }, []);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(RATINGS_STORAGE_KEY, JSON.stringify(ratings));
-    } catch {
-      // Ignore storage quota errors cleanly
+    if (activeSlideIdx >= heroSlides.length) {
+      setActiveSlideIdx(0);
     }
-  }, [ratings]);
-
-  const hasRatings = ratings.length > 0;
-  const averageRating = hasRatings
-    ? ratings.reduce((sum, value) => sum + value, 0) / ratings.length
-    : 0;
+  }, [heroSlides.length, activeSlideIdx]);
 
   useEffect(() => {
-    let active = true;
+    if (heroSlides.length <= 1) return;
+    const timer = window.setInterval(() => {
+      setActiveSlideIdx((prev) => (prev + 1) % heroSlides.length);
+    }, 6500);
+    return () => window.clearInterval(timer);
+  }, [heroSlides.length]);
 
-    fetch('/api/product')
-      .then((res) => res.json())
-      .then(
-        (data: {
-          configured?: boolean;
-          product?: LiveProductRecord | null;
-        }) => {
-          if (!active) return;
-          if (data.product) {
-            setLiveProduct(data.product);
-          }
-        }
-      )
-      .catch(() => {
-        // Keep clean fallback storefront values if backend is unreachable
-      });
+  const activeSlide = heroSlides[activeSlideIdx] ?? heroSlides[0];
 
-    if (isOrderDeploymentAllowed()) {
-      fetch('/api/ratings')
-        .then(async (res) => {
-          const ct = res.headers.get('content-type') || '';
-          if (!res.ok || !ct.includes('application/json')) {
-            throw new Error('non-json');
-          }
-          return (await res.json()) as { ratings?: number[] };
-        })
-        .then((data) => {
-          if (!active) return;
-          if (Array.isArray(data.ratings) && data.ratings.length > 0) {
-            setRatings(data.ratings);
-          }
-        })
-        .catch(async () => {
-          if (!active || !supabaseClient) return;
-          const { data } = await supabaseClient
-            .from('ratings')
-            .select('rating')
-            .order('created_at', { ascending: false })
-            .limit(1000);
-          if (!active || !Array.isArray(data)) return;
-          const values = data
-            .map((row) => Number(row.rating))
-            .filter((val) => Number.isFinite(val) && val >= 1 && val <= 5);
-          if (values.length > 0) {
-            setRatings(values);
-          }
-        });
-    }
-
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  const activeTitle = liveProduct?.title || PRODUCT_DATA.title;
-  const activeTagline = liveProduct?.tagline || PRODUCT_DATA.tagline;
-  const activeImages =
-    liveProduct?.images && liveProduct.images.length > 0
-      ? liveProduct.images
-      : PRODUCT_IMAGES;
-
-  const activeOffers = useMemo<ProductOffer[]>(() => {
-    if (liveProduct?.offers && liveProduct.offers.length > 0) {
-      return liveProduct.offers;
-    }
-    if (liveProduct) {
-      return [
-        {
-          id: 'single',
-          label: '1 Piece',
-          shortLabel: '1 Piece',
-          pieces: 1,
-          pricePkr: liveProduct.price_single_pkr,
-        },
-        {
-          id: 'bundle-2',
-          label: '2 Pieces',
-          shortLabel: '2 Pieces',
-          pieces: 2,
-          pricePkr: liveProduct.price_bundle_pkr,
-          savingsNote:
-            liveProduct.bundle_savings_pkr > 0
-              ? `Save Rs. ${liveProduct.bundle_savings_pkr}`
-              : undefined,
-        },
-      ];
-    }
-    return PRODUCT_OFFERS;
-  }, [liveProduct]);
-
-  const singleOffer =
-    activeOffers.find((o) => o.id === 'single') || activeOffers[0];
-  const bundleOffer =
-    activeOffers.find((o) => o.id === 'bundle-2') || activeOffers[1] || singleOffer;
-  const selectedOffer = pieceQuantity >= 2 ? bundleOffer : singleOffer;
-  const perPieceBundlePrice =
-    bundleOffer.pieces > 1
-      ? Math.round(bundleOffer.pricePkr / bundleOffer.pieces)
-      : singleOffer.pricePkr;
-
-  useEffect(() => {
-    if (!justAdded) return;
-    const timer = window.setTimeout(() => setJustAdded(false), 1800);
-    return () => window.clearTimeout(timer);
-  }, [justAdded]);
-
-  // Unified per-piece CartItem builder: 1 piece = Rs. 1,500; > 1 piece = Rs. 1,400/piece (e.g. 2 pcs = Rs. 2,800, 3 pcs = Rs. 4,200)
-  const makePerPieceCartItem = (pieces: number): CartItem => {
-    const safePieces = Math.max(1, Math.min(20, Math.round(pieces)));
-    const unitPricePkr =
-      safePieces > 1 ? perPieceBundlePrice : singleOffer.pricePkr;
-
-    return {
-      productId: liveProduct?.id,
-      offerId: safePieces >= 2 ? 'bundle-2' : 'single',
-      title: activeTitle,
-      offerLabel:
-        safePieces === 1
-          ? '1 Piece'
-          : `Per-Piece Bundle (${formatPkr(unitPricePkr)}/pc)`,
-      unitPricePkr,
-      quantity: safePieces,
-      imageSrc: activeImages[0]?.src || PRODUCT_IMAGES[0].src,
-    };
-  };
-
-  const normalizeCartByPieces = (rawItems: CartItem[]): CartItem[] => {
-    const totalPieces = rawItems.reduce((sum, item) => sum + item.quantity, 0);
-    if (totalPieces <= 0) return [];
-    return [makePerPieceCartItem(totalPieces)];
-  };
-
-  const effectiveItems = useMemo<CartItem[]>(
-    () => [makePerPieceCartItem(pieceQuantity)],
-    [pieceQuantity, perPieceBundlePrice, singleOffer.pricePkr, liveProduct?.id, activeTitle, activeImages]
+  const flashDealProducts = useMemo(
+    () => products.filter((p) => p.is_flash_deal || p.is_featured).slice(0, 4),
+    [products]
   );
 
-  const effectiveLineTotal = effectiveItems.reduce(
-    (sum, item) => sum + item.unitPricePkr * item.quantity,
-    0
-  );
-  const effectivePieces = pieceQuantity;
-  const unbundledTotal = singleOffer.pricePkr * effectivePieces;
-  const effectiveSavingsPkr = Math.max(0, unbundledTotal - effectiveLineTotal);
-
-  const handleSelectOffer = (offer: ProductOffer) => {
-    setPieceQuantity(offer.id === 'bundle-2' || offer.pieces >= 2 ? 2 : 1);
-  };
-
-  const handleChangeQuantity = (nextQuantity: number) => {
-    setPieceQuantity(Math.max(1, Math.min(20, Math.round(nextQuantity))));
-  };
-
-  const totalCartCount = cartItems.reduce((sum, item) => sum + item.quantity, 0);
-
-  const handleAddToCart = () => {
-    const unitPrice = effectiveItems[0]?.unitPricePkr ?? singleOffer.pricePkr;
-    trackAddToCart({
-      contentId: liveProduct?.id || PRODUCT_DATA.id,
-      contentName: activeTitle,
-      quantity: effectivePieces,
-      unitPricePkr: unitPrice,
-      totalPkr: effectiveLineTotal,
+  const filteredCatalog = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return products.filter((p) => {
+      if (selectedCategory === 'deals') {
+        if (!p.is_flash_deal && (p.bundle_savings_pkr || 0) <= 0) return false;
+      } else if (selectedCategory !== 'all') {
+        if ((p.category || 'Daily Essentials') !== selectedCategory) return false;
+      }
+      if (q) {
+        const hay = `${p.title} ${p.tagline} ${p.category || ''} ${p.description}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
     });
-    setCartItems((prev) => normalizeCartByPieces([...prev, ...effectiveItems]));
-    setJustAdded(true);
-    setIsCartOpen(true);
+  }, [products, selectedCategory, searchQuery]);
+
+  const showDealsSpotlight =
+    selectedCategory === 'all' && searchQuery.trim() === '' && flashDealProducts.length > 0;
+
+  const filterTabs: Array<{ id: CategorySelection; label: string }> = [
+    { id: 'all', label: 'All Products' },
+    ...categoryList.map((cat) => ({
+      id: cat.id as CategorySelection,
+      label: cat.label,
+    })),
+    { id: 'deals', label: 'Flash Deals' },
+  ];
+
+  const handlePromoSelect = (cat: CategorySelection) => {
+    setSelectedCategory(cat);
+    document.getElementById('catalog-section')?.scrollIntoView({ behavior: 'smooth' });
   };
-
-  const handleBuyNow = () => {
-    const unitPrice = effectiveItems[0]?.unitPricePkr ?? singleOffer.pricePkr;
-    trackAddToCart({
-      contentId: liveProduct?.id || PRODUCT_DATA.id,
-      contentName: activeTitle,
-      quantity: effectivePieces,
-      unitPricePkr: unitPrice,
-      totalPkr: effectiveLineTotal,
-    });
-    setCheckoutMode('express');
-    setCheckoutItems(effectiveItems);
-  };
-
-  const handleUpdateCartQuantity = (
-    _offerId: CartItem['offerId'],
-    nextQuantity: number
-  ) => {
-    if (nextQuantity <= 0) {
-      setCartItems([]);
-      return;
-    }
-    setCartItems([makePerPieceCartItem(nextQuantity)]);
-  };
-
-  const handleRemoveCartItem = (offerId: CartItem['offerId']) => {
-    setCartItems((prev) => prev.filter((item) => item.offerId !== offerId));
-  };
-
-  const handleProceedFromCart = () => {
-    setIsCartOpen(false);
-    setCheckoutMode('cart');
-    setCheckoutItems(cartItems);
-  };
-
-  const handleOrderSuccess = (confirmation: OrderConfirmation) => {
-    const orderedItems =
-      checkoutItems && checkoutItems.length > 0 ? checkoutItems : effectiveItems;
-    const totalPiecesOrdered = orderedItems.reduce(
-      (sum, item) => sum + item.quantity,
-      0
-    );
-    const computedOrderTotal = orderedItems.reduce(
-      (sum, item) => sum + item.unitPricePkr * item.quantity,
-      0
-    );
-    const purchaseTotalPkr =
-      confirmation.totalPkr > 0 ? confirmation.totalPkr : computedOrderTotal;
-    const avgUnitPrice =
-      totalPiecesOrdered > 0
-        ? Math.round(purchaseTotalPkr / totalPiecesOrdered)
-        : singleOffer.pricePkr;
-
-    const fallbackEventId =
-      confirmation.orderReferences && confirmation.orderReferences.length > 0
-        ? `purchase_${confirmation.orderReferences.join('_')}`
-        : `purchase_${confirmation.orderReference}`;
-
-    trackPurchase({
-      eventId: confirmation.metaEventId || fallbackEventId,
-      orderId: confirmation.orderReference,
-      contentId: liveProduct?.id || PRODUCT_DATA.id,
-      contentName: activeTitle,
-      quantity: Math.max(1, totalPiecesOrdered),
-      unitPricePkr: avgUnitPrice,
-      totalPkr: purchaseTotalPkr,
-    });
-
-    if (checkoutMode === 'cart') {
-      setCartItems([]);
-    }
-  };
-
-  const descriptionParagraphs = liveProduct?.description
-    ? liveProduct.description.split(/\n+/).filter(Boolean)
-    : undefined;
-
-  const isOverlayOpen = isCartOpen || checkoutItems !== null || infoModal !== null;
 
   return (
-    <div id="top" className="min-h-screen flex flex-col bg-white text-[#07234B] overflow-x-clip">
-      <Header
-        cartCount={totalCartCount}
-        onOpenCart={() => setIsCartOpen(true)}
-        onOpenInfoModal={(type) => setInfoModal(type)}
-      />
+    <div id="top" className="min-h-screen flex flex-col bg-[#F8FAFC] text-[#07234B] overflow-x-clip">
+      <Header />
 
       <main className="flex-1 min-w-0 w-full">
-        <div className="max-w-[1140px] mx-auto px-4 sm:px-6 lg:px-8 pt-3 sm:pt-6 md:pt-10 lg:pt-12 pb-6 sm:pb-10">
-          {/* Main Product Gallery and Buying Section */}
-          <section
-            id="product-section"
-            aria-label={activeTitle}
-            className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 sm:gap-6 md:gap-8 lg:gap-12 items-start pb-8 md:pb-12"
-          >
-            <div className="min-w-0 w-full lg:col-span-7 lg:sticky lg:top-[88px]">
-              <ProductGallery
-                images={activeImages}
-                activeIndex={activeImageIndex}
-                onSelectImage={setActiveImageIndex}
-              />
+        {/* SECTION 1 — Besa-Inspired Hero Banner Slider */}
+        <section aria-label="Featured Storefront Highlights" className="bg-white border-b border-[#E5E7EB]">
+          <div className="max-w-[1240px] mx-auto px-4 sm:px-6 lg:px-8 pt-4 sm:pt-6 pb-6 sm:pb-8">
+            <div
+              className={`relative rounded-xl overflow-hidden bg-gradient-to-br ${activeSlide.themeBg} text-white shadow-sm border border-[#E5E7EB]`}
+            >
+              {activeSlide.isBannerImage ? (
+                <div className="flex flex-col bg-white">
+                  <div className="relative w-full bg-white overflow-hidden">
+                    <img
+                      src={activeSlide.imageSrc}
+                      alt={
+                        storefrontContent.heroBannerAlt ||
+                        'EaseFinds.pk — Useful Finds. Everyday Convenience.'
+                      }
+                      referrerPolicy="no-referrer"
+                      className="w-full h-auto block object-contain"
+                    />
+                  </div>
+                  <div className="bg-[#07234B] text-white px-4 py-2.5 sm:px-6 sm:py-3 flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] sm:text-xs font-medium text-[#99F6E4]">
+                      <span>{storefrontContent.bannerStripHeadline}</span>
+                      <span aria-hidden="true" className="text-white/40 hidden sm:inline">
+                        ·
+                      </span>
+                      <span className="text-[#FDBA74] hidden sm:inline">
+                        {storefrontContent.bannerStripSubtext}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 ml-auto">
+                      <button
+                        type="button"
+                        onClick={() => handlePromoSelect('all')}
+                        className="h-8 sm:h-9 px-3.5 sm:px-4 rounded-md bg-[#F47D15] hover:bg-[#DC6C0B] text-white text-xs font-semibold transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      >
+                        <span>{storefrontContent.bannerPrimaryCtaLabel}</span>
+                        <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                      </button>
+                      {storefrontContent.bannerSecondaryProductSlug && (
+                        <Link
+                          to={`/product/${storefrontContent.bannerSecondaryProductSlug}`}
+                          className="hidden sm:inline-flex h-9 px-4 rounded-md border border-white/25 bg-white/10 hover:bg-white/20 text-white text-xs font-medium items-center transition-colors whitespace-nowrap"
+                        >
+                          {storefrontContent.bannerSecondaryCtaLabel}
+                        </Link>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 lg:grid-cols-12 items-center gap-6 px-6 py-8 sm:px-10 sm:py-10 lg:px-14 lg:py-12 min-h-[290px] md:min-h-[360px]">
+                  {/* Left Copy */}
+                  <div className="lg:col-span-7 space-y-4 z-10">
+                    <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.08em] text-[#99F6E4]">
+                      <span>{activeSlide.eyebrow}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-[#FDBA74]">{activeSlide.badgeText}</span>
+                    </div>
+
+                    <h1 className="text-2xl sm:text-3xl lg:text-[42px] font-bold leading-[1.12] tracking-tight text-white max-w-xl">
+                      {activeSlide.title}
+                    </h1>
+
+                    <p className="text-sm sm:text-base text-white/85 max-w-lg leading-relaxed">
+                      {activeSlide.subtitle}
+                    </p>
+
+                    <div className="pt-1 flex flex-wrap items-center gap-3">
+                      {activeSlide.targetSlug ? (
+                        <Link
+                          to={`/product/${activeSlide.targetSlug}`}
+                          className="h-11 px-6 rounded-md bg-[#F47D15] hover:bg-[#DC6C0B] text-white text-sm font-semibold transition-colors inline-flex items-center gap-2 shadow-xs"
+                        >
+                          <span>{activeSlide.ctaLabel}</span>
+                          <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                        </Link>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handlePromoSelect(activeSlide.targetCategory || 'all')
+                          }
+                          className="h-11 px-6 rounded-md bg-[#F47D15] hover:bg-[#DC6C0B] text-white text-sm font-semibold transition-colors inline-flex items-center gap-2 shadow-xs cursor-pointer"
+                        >
+                          <span>{activeSlide.ctaLabel}</span>
+                          <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => handlePromoSelect('all')}
+                        className="h-11 px-5 rounded-md border border-white/25 bg-white/10 hover:bg-white/20 text-white text-sm font-medium transition-colors cursor-pointer"
+                      >
+                        Browse All Categories
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Right Product Showcase Frame */}
+                  <div className="lg:col-span-5 flex items-center justify-center">
+                    <div className="w-full max-w-[320px] sm:max-w-[360px] aspect-[4/3] rounded-lg bg-white/95 p-3 shadow-lg overflow-hidden flex items-center justify-center">
+                      <ProductMediaImage
+                        src={activeSlide.imageSrc}
+                        alt={activeSlide.title}
+                        slug={activeSlide.targetSlug || 'featured'}
+                        className="w-full h-full object-contain"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Prev / Next Controls */}
+              <button
+                type="button"
+                onClick={() =>
+                  setActiveSlideIdx(
+                    (prev) => (prev - 1 + heroSlides.length) % heroSlides.length
+                  )
+                }
+                aria-label="Previous slide"
+                className="hidden sm:flex absolute left-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-white/90 hover:bg-white text-[#07234B] items-center justify-center shadow transition-colors cursor-pointer z-20"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setActiveSlideIdx((prev) => (prev + 1) % heroSlides.length)
+                }
+                aria-label="Next slide"
+                className="hidden sm:flex absolute right-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-white/90 hover:bg-white text-[#07234B] items-center justify-center shadow transition-colors cursor-pointer z-20"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
             </div>
 
-            <div className="min-w-0 w-full lg:col-span-5">
-              <ProductPurchasePanel
-                title={activeTitle}
-                tagline={activeTagline}
-                offers={activeOffers}
-                selectedOffer={selectedOffer}
-                pieceQuantity={pieceQuantity}
-                perPieceBundlePrice={perPieceBundlePrice}
-                effectiveItems={effectiveItems}
-                effectiveLineTotal={effectiveLineTotal}
-                effectiveSavingsPkr={effectiveSavingsPkr}
-                averageRating={averageRating}
-                hasRatings={hasRatings}
-                justAdded={justAdded}
-                onSelectOffer={handleSelectOffer}
-                onChangeQuantity={handleChangeQuantity}
-                onAddToCart={handleAddToCart}
-                onBuyNow={handleBuyNow}
-              />
+            {/* Clean Slide Dots Outside Artwork */}
+            <div className="mt-2.5 flex items-center justify-center gap-1.5">
+              {heroSlides.map((slide, idx) => (
+                <button
+                  key={slide.id}
+                  type="button"
+                  aria-label={`Go to slide ${idx + 1}: ${slide.title}`}
+                  onClick={() => setActiveSlideIdx(idx)}
+                  className={`h-2 rounded-full transition-all cursor-pointer ${
+                    idx === activeSlideIdx
+                      ? 'w-6 bg-[#F47D15]'
+                      : 'w-2 bg-[#CBD5E1] hover:bg-[#94A3B8]'
+                  }`}
+                />
+              ))}
+            </div>
+
+            {/* 3-Column Promotional Category Cards (Besa layout pattern) */}
+            <div className="mt-4 sm:mt-5 grid grid-cols-1 md:grid-cols-3 gap-4">
+              {categoryList.map((cat) => {
+                const count = products.filter(
+                  (p) => (p.category || 'Daily Essentials') === cat.id
+                ).length;
+                const leadProduct = products.find(
+                  (p) => (p.category || 'Daily Essentials') === cat.id
+                );
+                const countLabel =
+                  count === 0 ? 'New Finds Soon' : count === 1 ? '1 Item' : `${count} Items`;
+
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => handlePromoSelect(cat.id)}
+                    className="group text-left rounded-lg border border-[#E5E7EB] bg-[#F8FAFC] hover:bg-white hover:border-[#008B8B] p-4 sm:p-5 transition-all flex items-center justify-between gap-4 cursor-pointer"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <span
+                        className="inline-block text-[11px] font-semibold uppercase tracking-[0.06em]"
+                        style={{ color: cat.accentColor }}
+                      >
+                        {cat.promoTag} · {countLabel}
+                      </span>
+                      <h2 className="text-base sm:text-lg font-bold text-[#07234B] leading-snug">
+                        {cat.label}
+                      </h2>
+                      <p className="text-xs text-[#64748B] line-clamp-2">{cat.subtitle}</p>
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#07234B] group-hover:text-[#008B8B] pt-1">
+                        <span>Shop Category</span>
+                        <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
+                      </span>
+                    </div>
+
+                    <div className="w-20 h-20 rounded-md bg-white border border-[#E5E7EB] p-1.5 shrink-0 overflow-hidden flex items-center justify-center">
+                      <ProductMediaImage
+                        src={
+                          leadProduct?.images[0]?.src ||
+                          (cat.id === 'Health & Wellness' ? 'art:knee' : `art:${cat.id}`)
+                        }
+                        alt={cat.label}
+                        slug={leadProduct?.slug || (cat.id === 'Health & Wellness' ? 'knee' : cat.id)}
+                        className="w-full h-full object-contain"
+                      />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+
+        {/* SECTION 2 — Flash & Bundle Deals Spotlight */}
+        {showDealsSpotlight && (
+          <section
+            aria-label="Flash and Bundle Deals"
+            className="max-w-[1240px] mx-auto px-4 sm:px-6 lg:px-8 pt-8 sm:pt-10"
+          >
+            <div className="flex flex-wrap items-end justify-between gap-3 pb-4 border-b border-[#E5E7EB]">
+              <div>
+                <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.06em] text-[#F47D15]">
+                  <Flame className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Value Bundles &amp; Top Picks</span>
+                </div>
+                <h2 className="mt-1 text-xl sm:text-2xl font-bold text-[#07234B] tracking-tight">
+                  Shop Flash &amp; Bundle Deals
+                </h2>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => handlePromoSelect('deals')}
+                className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#008B8B] hover:text-[#07234B] transition-colors cursor-pointer"
+              >
+                <span>View All Deals</span>
+                <ArrowRight className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="mt-5 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-5">
+              {flashDealProducts.map((product) => (
+                <ProductCard key={product.id} product={product} />
+              ))}
             </div>
           </section>
+        )}
 
-          {/* Sections 1–6: Single-Column Vertical Details */}
-          <ProductDetailsSections
-            descriptionParagraphs={descriptionParagraphs}
-            features={liveProduct?.features}
-            specifications={liveProduct?.specifications}
-            boxContents={liveProduct?.box_contents}
-            howToUseSteps={liveProduct?.how_to_use}
-            compatibility={liveProduct?.compatibility}
-          />
+        {/* SECTION 3 — Category Filter & Full Multi-Category Catalog */}
+        <section
+          id="catalog-section"
+          aria-label="EaseFinds Storefront Catalog"
+          className="scroll-mt-24 max-w-[1240px] mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12"
+        >
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-5 border-b border-[#E5E7EB]">
+            <div>
+              <h2 className="text-xl sm:text-2xl font-bold text-[#07234B] tracking-tight">
+                {selectedCategory === 'all'
+                  ? 'Explore All Everyday Finds'
+                  : selectedCategory === 'deals'
+                  ? 'Flash & Bundle Deals'
+                  : selectedCategory}
+              </h2>
+              <p className="mt-0.5 text-xs sm:text-sm text-[#64748B] tabular-nums">
+                Showing {filteredCatalog.length} practical{' '}
+                {filteredCatalog.length === 1 ? 'product' : 'products'}
+                {searchQuery.trim() ? ` matching "${searchQuery.trim()}"` : ''}
+              </p>
+            </div>
 
-          {/* Section 7: Independent Star Rating & Written Review Forms */}
-          <CustomerReviews
-            onSubmitRating={async (ratingValue) => {
-              setRatings((prev) => [...prev, ratingValue]);
-              if (!isOrderDeploymentAllowed()) return;
-              try {
-                const res = await fetch('/api/ratings', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ rating: ratingValue }),
-                });
-                const ct = res.headers.get('content-type') || '';
-                if (res.ok && ct.includes('application/json')) {
-                  const data = (await res.json()) as { ratings?: number[] };
-                  if (Array.isArray(data.ratings) && data.ratings.length > 0) {
-                    setRatings(data.ratings);
-                  }
-                  return;
-                }
-                if (!ct.includes('application/json') && supabaseClient) {
-                  await supabaseClient.from('ratings').insert({
-                    product_id: liveProduct?.id || null,
-                    rating: ratingValue,
-                  });
-                }
-              } catch {
-                if (supabaseClient) {
-                  await supabaseClient
-                    .from('ratings')
-                    .insert({
-                      product_id: liveProduct?.id || null,
-                      rating: ratingValue,
-                    })
-                    .then(() => undefined, () => undefined);
-                }
-              }
-            }}
-          />
+            {/* Category Tabs */}
+            <div className="flex items-center gap-2 overflow-x-auto pb-1 md:pb-0">
+              {filterTabs.map((tab) => {
+                const isSelected = selectedCategory === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setSelectedCategory(tab.id)}
+                    className={`px-3.5 py-2 rounded-md text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-[#07234B] text-white'
+                        : 'bg-white border border-[#E5E7EB] text-[#475569] hover:border-[#008B8B] hover:text-[#07234B]'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
-          {/* Section 8: FAQs */}
-          <FaqAccordion faqs={CUSTOMER_FAQS} />
+          {filteredCatalog.length === 0 ? (
+            <div className="mt-8 rounded-lg border border-[#E5E7EB] bg-white p-10 text-center space-y-3">
+              <SearchX className="w-10 h-10 text-[#94A3B8] mx-auto" aria-hidden="true" />
+              <p className="text-base font-semibold text-[#07234B]">
+                No matching products found
+              </p>
+              <p className="text-xs sm:text-sm text-[#64748B] max-w-md mx-auto">
+                Try clearing your search filter or switching to All Categories.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setSelectedCategory('all');
+                }}
+                className="mt-2 h-10 px-5 rounded-md bg-[#07234B] text-white text-xs font-semibold cursor-pointer"
+              >
+                Reset Filters
+              </button>
+            </div>
+          ) : (
+            <div className="mt-6 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-5">
+              {filteredCatalog.map((product) => (
+                <ProductCard key={product.id} product={product} />
+              ))}
+            </div>
+          )}
+
+          {/* Storefront COD & Delivery Assurance Strip */}
+          <div className="mt-12 grid grid-cols-1 sm:grid-cols-3 gap-4 rounded-xl border border-[#E5E7EB] bg-white p-5 sm:p-6">
+            {assurances.slice(0, 3).map((item, idx) => {
+              const Icon =
+                idx === 0 ? Truck : idx === 1 ? ShieldCheck : PackageOpen;
+              const colorBox =
+                idx === 0
+                  ? 'bg-[#F0FDFA] text-[#008B8B]'
+                  : idx === 1
+                  ? 'bg-[#FFF7ED] text-[#F47D15]'
+                  : 'bg-[#EFF6FF] text-[#07234B]';
+              return (
+                <div key={item.id || idx} className="flex items-start gap-3">
+                  <div
+                    className={`w-10 h-10 rounded-lg ${colorBox} flex items-center justify-center shrink-0`}
+                  >
+                    <Icon className="w-5 h-5" aria-hidden="true" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-semibold text-[#07234B]">
+                      {item.title}
+                    </h3>
+                    <p className="mt-0.5 text-xs text-[#64748B]">{item.subtitle}</p>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* SECTION 4 — Horizontal Sliding Customer Reviews Strip */}
+        <HomeReviewsMarquee
+          overallRating={leadRating.average}
+          hasLiveRatings={leadRating.count > 0}
+          heading={storefrontContent.reviewsHeading}
+        />
+
+        {/* SECTION 5 — Concise Storefront FAQs */}
+        <div className="bg-white">
+          <div className="max-w-[1240px] mx-auto px-4 sm:px-6 lg:px-8">
+            <FaqAccordion faqs={storefrontFaqs} />
+          </div>
         </div>
       </main>
 
@@ -434,9 +484,9 @@ export function StorefrontPage() {
         isOpen={isCartOpen}
         items={cartItems}
         onClose={() => setIsCartOpen(false)}
-        onUpdateQuantity={handleUpdateCartQuantity}
-        onRemoveItem={handleRemoveCartItem}
-        onProceedToCheckout={handleProceedFromCart}
+        onUpdateQuantity={updateCartItemQuantity}
+        onRemoveItem={removeCartItem}
+        onProceedToCheckout={proceedFromCart}
       />
 
       <CheckoutModal
@@ -448,58 +498,12 @@ export function StorefrontPage() {
 
       <InfoModal modalType={infoModal} onClose={() => setInfoModal(null)} />
 
-      {!isOverlayOpen && (
-        <>
-          {/* Sticky Mobile Bottom Add to Cart Bar (< 768px) */}
-          <div
-            role="region"
-            aria-label="Quick add to cart"
-            className="fixed bottom-0 inset-x-0 z-30 md:hidden bg-white/95 backdrop-blur-md border-t border-[#E5E7EB] px-4 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] shadow-[0_-6px_20px_rgba(7,35,75,0.08)]"
-          >
-            <div className="max-w-[1140px] mx-auto flex items-center gap-3">
-              <div className="shrink-0 min-w-0">
-                <p className="text-[11px] font-medium text-[#64748B] leading-tight">
-                  {effectivePieces} {effectivePieces === 1 ? 'Piece' : 'Pieces'}
-                </p>
-                <div className="flex items-baseline gap-1.5 mt-0.5">
-                  <span className="text-base font-bold text-[#07234B] tabular-nums leading-none">
-                    {formatPkr(effectiveLineTotal)}
-                  </span>
-                  {effectiveSavingsPkr > 0 && (
-                    <span className="text-[11px] font-semibold text-[#F47D15] tabular-nums leading-none">
-                      Save Rs. {effectiveSavingsPkr.toLocaleString('en-PK')}
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={handleAddToCart}
-                aria-label={`Add ${effectivePieces} ${effectivePieces === 1 ? 'piece' : 'pieces'} to cart for ${formatPkr(effectiveLineTotal)}`}
-                className="flex-1 min-w-0 min-h-[46px] px-5 rounded-lg bg-[#081A33] hover:bg-[#051226] active:scale-[0.985] text-white text-[15px] font-semibold tracking-[-0.01em] shadow-sm hover:shadow transition-all duration-150 inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#081A33]"
-              >
-                {justAdded ? (
-                  <>
-                    <Check className="w-[18px] h-[18px] text-white shrink-0" aria-hidden="true" />
-                    <span>Added to Cart</span>
-                  </>
-                ) : (
-                  <>
-                    <ShoppingBag className="w-[18px] h-[18px] text-white shrink-0" aria-hidden="true" />
-                    <span>Add to Cart</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-
-          <WhatsAppFloatingWidget
-            productTitle={activeTitle}
-            items={effectiveItems}
-            totalPkr={effectiveLineTotal}
-          />
-        </>
+      {!isCartOpen && checkoutItems === null && infoModal === null && (
+        <WhatsAppFloatingWidget
+          productTitle="EaseFinds.pk Store"
+          items={cartItems}
+          totalPkr={cartSubtotalPkr > 0 ? cartSubtotalPkr : 1500}
+        />
       )}
     </div>
   );

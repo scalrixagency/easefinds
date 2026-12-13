@@ -1,24 +1,21 @@
-import { Droplets, Play } from 'lucide-react';
-import { useState } from 'react';
+import { Play } from 'lucide-react';
 import type { ProductImage } from '../types/store';
+import { ProductMediaImage } from './ProductMediaImage';
 
 interface ProductGalleryProps {
   images: ProductImage[];
+  productSlug?: string;
   activeIndex: number;
   onSelectImage: (index: number) => void;
 }
 
 export function ProductGallery({
   images,
+  productSlug,
   activeIndex,
   onSelectImage,
 }: ProductGalleryProps) {
-  const [failedMedia, setFailedMedia] = useState<Record<string, boolean>>({});
   const activeItem = images[activeIndex] ?? images[0];
-
-  const handleMediaError = (id: string) => {
-    setFailedMedia((prev) => ({ ...prev, [id]: true }));
-  };
 
   return (
     <div className="min-w-0 w-full flex flex-col-reverse md:flex-row gap-2 md:gap-3.5 lg:gap-4 items-start">
@@ -30,7 +27,6 @@ export function ProductGallery({
       >
         {images.map((item, idx) => {
           const isSelected = idx === activeIndex;
-          const isFailed = failedMedia[item.id];
           const isVideo = item.mediaType === 'video';
 
           return (
@@ -47,18 +43,13 @@ export function ProductGallery({
                   : 'border-[#E5E7EB] opacity-80 hover:opacity-100 hover:border-[#CBD5E1]'
               }`}
             >
-              {isFailed ? (
-                <div className="w-full h-full flex items-center justify-center bg-[#F5F6F8] text-[#64748B]">
-                  <Droplets className="w-5 h-5" aria-hidden="true" />
-                </div>
-              ) : isVideo ? (
+              {isVideo ? (
                 <>
                   <video
                     src={item.src}
                     muted
                     playsInline
                     preload="metadata"
-                    onError={() => handleMediaError(item.id)}
                     className="w-full h-full object-cover"
                   />
                   <span
@@ -71,11 +62,10 @@ export function ProductGallery({
                   </span>
                 </>
               ) : (
-                <img
+                <ProductMediaImage
                   src={item.src}
                   alt={item.alt}
-                  referrerPolicy="no-referrer"
-                  onError={() => handleMediaError(item.id)}
+                  slug={productSlug}
                   className="w-full h-full object-contain bg-white"
                 />
               )}
@@ -84,31 +74,24 @@ export function ProductGallery({
         })}
       </div>
 
-      {/* Main large product viewer (compact above-the-fold height on mobile, square on desktop) */}
-      <div className="min-w-0 w-full flex-1 h-[175px] sm:h-[260px] md:h-[340px] lg:h-auto lg:aspect-square rounded-lg border border-[#E5E7EB] shadow-2xs overflow-hidden bg-[#F5F6F8] flex items-center justify-center">
-        {failedMedia[activeItem.id] ? (
-          <div className="w-full h-full flex flex-col items-center justify-center gap-3 p-8 text-center bg-[#F5F6F8] text-[#475569]">
-            <Droplets className="w-10 h-10 text-[#008B8B]" aria-hidden="true" />
-            <p className="text-sm font-medium text-[#07234B]">{activeItem.caption}</p>
-          </div>
-        ) : activeItem.mediaType === 'video' ? (
+      {/* Main large product viewer */}
+      <div className="min-w-0 w-full flex-1 h-[210px] sm:h-[280px] md:h-[360px] lg:h-auto lg:aspect-square rounded-lg border border-[#E5E7EB] shadow-2xs overflow-hidden bg-[#F8FAFC] flex items-center justify-center">
+        {activeItem?.mediaType === 'video' ? (
           <video
             key={activeItem.id}
             src={activeItem.src}
             controls
             autoPlay
             playsInline
-            onError={() => handleMediaError(activeItem.id)}
             aria-label={activeItem.alt}
             className="w-full h-full object-contain bg-black"
           />
         ) : (
-          <img
-            key={activeItem.id}
-            src={activeItem.src}
-            alt={activeItem.alt}
-            referrerPolicy="no-referrer"
-            onError={() => handleMediaError(activeItem.id)}
+          <ProductMediaImage
+            key={activeItem?.id || 'main'}
+            src={activeItem?.src || `art:${productSlug || 'product'}`}
+            alt={activeItem?.alt || 'Product image'}
+            slug={productSlug}
             className="w-full h-full object-contain bg-white transition-opacity duration-200"
           />
         )}

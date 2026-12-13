@@ -1,14 +1,16 @@
 import { MessageCircle, Minus, Plus, ShoppingBag, Trash2, X } from 'lucide-react';
 import { useEffect } from 'react';
+import { getCartItemKey } from '../context/StoreContext';
 import { buildWhatsAppOrderUrl, formatPkr } from '../data/product';
 import type { CartItem } from '../types/store';
+import { ProductMediaImage } from './ProductMediaImage';
 
 interface CartDrawerProps {
   isOpen: boolean;
   items: CartItem[];
   onClose: () => void;
-  onUpdateQuantity: (offerId: CartItem['offerId'], nextQuantity: number) => void;
-  onRemoveItem: (offerId: CartItem['offerId']) => void;
+  onUpdateQuantity: (itemKey: string, nextQuantity: number) => void;
+  onRemoveItem: (itemKey: string) => void;
   onProceedToCheckout: () => void;
 }
 
@@ -72,8 +74,8 @@ export function CartDrawer({
             <div className="h-full flex flex-col items-center justify-center text-center py-12">
               <ShoppingBag className="w-10 h-10 text-[#CBD5E1] mb-3" aria-hidden="true" />
               <p className="text-sm font-medium text-[#07234B]">Your cart is empty</p>
-              <p className="mt-1 text-xs text-[#64748B] max-w-[220px]">
-                Select 1 Piece or the 2 Pieces bundle to get started.
+              <p className="mt-1 text-xs text-[#64748B] max-w-[230px]">
+                Add items from Daily Essentials, Tech &amp; Gadgets, or Health &amp; Wellness to get started.
               </p>
               <button
                 type="button"
@@ -85,69 +87,70 @@ export function CartDrawer({
             </div>
           ) : (
             <ul className="divide-y divide-[#E5E7EB]">
-              {items.map((item) => (
-                <li key={item.offerId} className="py-4 first:pt-0 flex gap-4">
-                  <div className="w-20 h-20 rounded-md overflow-hidden bg-[#F5F6F8] border border-[#E5E7EB] shrink-0">
-                    <img
-                      src={item.imageSrc}
-                      alt={item.title}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
-                    />
-                  </div>
-
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <h3 className="text-sm font-semibold text-[#07234B] leading-snug">
-                          {item.title}
-                        </h3>
-                        <p className="mt-0.5 text-xs text-[#64748B]">{item.offerLabel}</p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => onRemoveItem(item.offerId)}
-                        aria-label={`Remove ${item.offerLabel} from cart`}
-                        className="p-1 text-[#94A3B8] hover:text-[#07234B] transition-colors cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" aria-hidden="true" />
-                      </button>
+              {items.map((item) => {
+                const itemKey = getCartItemKey(item);
+                return (
+                  <li key={itemKey} className="py-4 first:pt-0 flex gap-4">
+                    <div className="w-20 h-20 rounded-md overflow-hidden bg-[#F8FAFC] border border-[#E5E7EB] shrink-0 p-1">
+                      <ProductMediaImage
+                        src={item.imageSrc}
+                        alt={item.title}
+                        slug={item.slug}
+                        className="w-full h-full object-contain"
+                      />
                     </div>
 
-                    <div className="mt-3 flex items-center justify-between">
-                      <div className="inline-flex items-center border border-[#D1D5DB] rounded-md h-8">
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <h3 className="text-sm font-semibold text-[#07234B] leading-snug">
+                            {item.title}
+                          </h3>
+                          <p className="mt-0.5 text-xs text-[#64748B]">{item.offerLabel}</p>
+                        </div>
                         <button
                           type="button"
-                          onClick={() =>
-                            onUpdateQuantity(item.offerId, item.quantity - 1)
-                          }
-                          aria-label="Decrease item quantity"
-                          className="w-8 h-full flex items-center justify-center text-[#07234B] hover:bg-[#F5F6F8] cursor-pointer"
+                          onClick={() => onRemoveItem(itemKey)}
+                          aria-label={`Remove ${item.title} from cart`}
+                          className="p-1 text-[#94A3B8] hover:text-[#07234B] transition-colors cursor-pointer"
                         >
-                          <Minus className="w-3.5 h-3.5" aria-hidden="true" />
+                          <Trash2 className="w-4 h-4" aria-hidden="true" />
                         </button>
-                        <span className="w-8 text-center text-xs font-semibold text-[#07234B] tabular-nums">
-                          {item.quantity}
+                      </div>
+
+                      <div className="mt-3 flex items-center justify-between">
+                        <div className="inline-flex items-center border border-[#D1D5DB] rounded-md h-8">
+                          <button
+                            type="button"
+                            onClick={() => onUpdateQuantity(itemKey, item.quantity - 1)}
+                            aria-label="Decrease item quantity"
+                            className="w-8 h-full flex items-center justify-center text-[#07234B] hover:bg-[#F5F6F8] cursor-pointer"
+                          >
+                            <Minus className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                          <span className="w-8 text-center text-xs font-semibold text-[#07234B] tabular-nums">
+                            {item.quantity}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateQuantity(itemKey, Math.min(20, item.quantity + 1))
+                            }
+                            aria-label="Increase item quantity"
+                            className="w-8 h-full flex items-center justify-center text-[#07234B] hover:bg-[#F5F6F8] cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                          </button>
+                        </div>
+
+                        <span className="text-sm font-semibold text-[#07234B] tabular-nums">
+                          {formatPkr(item.unitPricePkr * item.quantity)}
                         </span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onUpdateQuantity(item.offerId, Math.min(20, item.quantity + 1))
-                          }
-                          aria-label="Increase item quantity"
-                          className="w-8 h-full flex items-center justify-center text-[#07234B] hover:bg-[#F5F6F8] cursor-pointer"
-                        >
-                          <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
                       </div>
-
-                      <span className="text-sm font-semibold text-[#07234B] tabular-nums">
-                        {formatPkr(item.unitPricePkr * item.quantity)}
-                      </span>
                     </div>
-                  </div>
-                </li>
-              ))}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>

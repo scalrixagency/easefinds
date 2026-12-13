@@ -60,26 +60,53 @@ async function submitOrderViaSupabaseRpc(
   let grandTotalPkr = 0;
   let placedAtIso = new Date().toISOString();
 
+  const UUID_REGEX =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
   for (const item of items) {
-    const { data, error } = await supabaseClient.rpc('place_cod_order', {
+    const targetProductUuid =
+      item.productId && UUID_REGEX.test(item.productId) ? item.productId : null;
+
+    let rpcRes = await supabaseClient.rpc('place_cod_order_item', {
       p_customer_name: cleanCustomer.fullName,
       p_customer_phone: cleanCustomer.phone,
       p_city: cleanCustomer.city,
       p_delivery_address: cleanCustomer.address,
+      p_product_id: targetProductUuid,
       p_offer_id: item.offerId,
       p_quantity: item.quantity,
     });
 
-    if (error) {
-      if (error.code === 'PGRST202' || error.message.includes('place_cod_order')) {
+    if (
+      rpcRes.error &&
+      (rpcRes.error.code === 'PGRST202' ||
+        rpcRes.error.message.includes('place_cod_order_item'))
+    ) {
+      rpcRes = await supabaseClient.rpc('place_cod_order', {
+        p_customer_name: cleanCustomer.fullName,
+        p_customer_phone: cleanCustomer.phone,
+        p_city: cleanCustomer.city,
+        p_delivery_address: cleanCustomer.address,
+        p_offer_id: item.offerId,
+        p_quantity: item.quantity,
+      });
+    }
+
+    if (rpcRes.error) {
+      if (
+        rpcRes.error.code === 'PGRST202' ||
+        rpcRes.error.message.includes('place_cod_order')
+      ) {
         throw new Error(
           'Database order function (place_cod_order) is not installed yet. Please run the SQL setup script in Supabase SQL Editor.'
         );
       }
-      throw new Error(error.message || 'Unable to place your order. Please try again.');
+      throw new Error(
+        rpcRes.error.message || 'Unable to place your order. Please try again.'
+      );
     }
 
-    const row = data as {
+    const row = rpcRes.data as {
       order_number?: string;
       total_pkr?: number;
       created_at?: string;
@@ -128,6 +155,8 @@ export async function submitOrder(
       body: JSON.stringify({
         customer: cleanCustomer,
         items: items.map((item) => ({
+          productId: item.productId,
+          slug: item.slug,
           offerId: item.offerId,
           quantity: item.quantity,
         })),

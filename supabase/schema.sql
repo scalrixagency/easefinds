@@ -25,13 +25,29 @@ CREATE TABLE IF NOT EXISTS public.products (
   price_single_pkr integer NOT NULL CHECK (price_single_pkr >= 0),
   price_bundle_pkr integer NOT NULL CHECK (price_bundle_pkr >= 0),
   bundle_savings_pkr integer NOT NULL DEFAULT 0 CHECK (bundle_savings_pkr >= 0),
+  category text NOT NULL DEFAULT 'Daily Essentials',
+  compare_at_single_pkr integer CHECK (compare_at_single_pkr IS NULL OR compare_at_single_pkr >= 0),
+  is_featured boolean NOT NULL DEFAULT false,
+  is_flash_deal boolean NOT NULL DEFAULT false,
+  in_stock boolean NOT NULL DEFAULT true,
+  faq_items jsonb NOT NULL DEFAULT '[]'::jsonb,
   is_active boolean NOT NULL DEFAULT true,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
+ALTER TABLE public.products
+  ADD COLUMN IF NOT EXISTS category text NOT NULL DEFAULT 'Daily Essentials',
+  ADD COLUMN IF NOT EXISTS compare_at_single_pkr integer CHECK (compare_at_single_pkr IS NULL OR compare_at_single_pkr >= 0),
+  ADD COLUMN IF NOT EXISTS is_featured boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS is_flash_deal boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS in_stock boolean NOT NULL DEFAULT true,
+  ADD COLUMN IF NOT EXISTS faq_items jsonb NOT NULL DEFAULT '[]'::jsonb;
+
 CREATE INDEX IF NOT EXISTS idx_products_is_active_created
   ON public.products (is_active, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_products_category_active
+  ON public.products (category, is_active, created_at ASC);
 
 -- ============================================================================
 -- 2. Orders Table (Cash on Delivery Orders)
@@ -327,6 +343,153 @@ $$;
 REVOKE ALL ON FUNCTION public.place_cod_order(text, text, text, text, text, integer) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.place_cod_order(text, text, text, text, text, integer) TO anon, authenticated, service_role;
 
+-- Multi-product COD order placement RPC (preserves legacy 6-arg place_cod_order)
+CREATE OR REPLACE FUNCTION public.place_cod_order_item(
+  p_customer_name text,
+  p_customer_phone text,
+  p_city text,
+  p_delivery_address text,
+  p_product_id uuid DEFAULT NULL,
+  p_offer_id text DEFAULT 'single',
+  p_quantity integer DEFAULT 1
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_product public.products%ROWTYPE;
+  v_name text := trim(coalesce(p_customer_name, ''));
+  v_phone text := trim(coalesce(p_customer_phone, ''));
+  v_normalized_phone text := regexp_replace(trim(coalesce(p_customer_phone, '')), '[\s-]+', '', 'g');
+  v_city text := trim(coalesce(p_city, ''));
+  v_address text := trim(coalesce(p_delivery_address, ''));
+  v_offer_id text := trim(coalesce(p_offer_id, 'single'));
+  v_qty integer := coalesce(p_quantity, 1);
+  v_offer_label text;
+  v_pieces integer;
+  v_unit_price integer;
+  v_total_pkr integer;
+  v_order_number text;
+  v_created_at timestamptz;
+  v_attempt integer := 0;
+BEGIN
+  IF char_length(v_name) < 2 OR char_length(v_name) > 120 THEN
+    RAISE EXCEPTION 'Please enter a valid full name.';
+  END IF;
+
+  IF v_normalized_phone !~ '^(\+92|0)?3[0-9]{9}$' THEN
+    RAISE EXCEPTION 'Please enter a valid Pakistani mobile number (e.g. 03001234567).';
+  END IF;
+
+  IF char_length(v_city) < 2 OR char_length(v_city) > 80 THEN
+    RAISE EXCEPTION 'Please enter your delivery city.';
+  END IF;
+
+  IF char_length(v_address) < 8 OR char_length(v_address) > 500 THEN
+    RAISE EXCEPTION 'Please enter your complete delivery address.';
+  END IF;
+
+  IF v_qty < 1 OR v_qty > 20 THEN
+    RAISE EXCEPTION 'Quantity must be between 1 and 20.';
+  END IF;
+
+  IF p_product_id IS NOT NULL THEN
+    SELECT * INTO v_product
+    FROM public.products
+    WHERE id = p_product_id
+      AND is_active = true
+      AND coalesce(in_stock, true) = true
+    LIMIT 1;
+  ELSE
+    SELECT * INTO v_product
+    FROM public.products
+    WHERE is_active = true
+      AND coalesce(in_stock, true) = true
+    ORDER BY created_at ASC
+    LIMIT 1;
+  END IF;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'This product is currently unavailable or out of stock.';
+  END IF;
+
+  IF v_offer_id = 'bundle-2' THEN
+    v_offer_label := '2 Pieces';
+    v_pieces := 2;
+    v_unit_price := v_product.price_bundle_pkr;
+  ELSIF v_offer_id = 'single' THEN
+    v_offer_label := '1 Piece';
+    v_pieces := 1;
+    v_unit_price := v_product.price_single_pkr;
+  ELSE
+    RAISE EXCEPTION 'Selected product offer is invalid.';
+  END IF;
+
+  v_total_pkr := v_unit_price * v_qty;
+
+  LOOP
+    v_attempt := v_attempt + 1;
+    v_order_number := 'EF-' || to_char(now() AT TIME ZONE 'UTC', 'YYMMDD') || '-' || (1000 + floor(random() * 9000))::int::text;
+    BEGIN
+      INSERT INTO public.orders (
+        order_number,
+        product_id,
+        product_title,
+        offer_id,
+        offer_label,
+        pieces_per_offer,
+        quantity,
+        total_pieces,
+        unit_price_pkr,
+        total_pkr,
+        customer_name,
+        customer_phone,
+        city,
+        delivery_address,
+        payment_method,
+        status
+      ) VALUES (
+        v_order_number,
+        v_product.id,
+        v_product.title,
+        v_offer_id,
+        v_offer_label,
+        v_pieces,
+        v_qty,
+        v_pieces * v_qty,
+        v_unit_price,
+        v_total_pkr,
+        v_name,
+        v_phone,
+        v_city,
+        v_address,
+        'cash_on_delivery',
+        'New'
+      )
+      RETURNING created_at INTO v_created_at;
+      EXIT;
+    EXCEPTION WHEN unique_violation THEN
+      IF v_attempt >= 5 THEN
+        RAISE EXCEPTION 'Could not generate a unique order number. Please try again.';
+      END IF;
+    END;
+  END LOOP;
+
+  RETURN jsonb_build_object(
+    'order_number', v_order_number,
+    'product_id', v_product.id,
+    'product_title', v_product.title,
+    'total_pkr', v_total_pkr,
+    'created_at', v_created_at
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.place_cod_order_item(text, text, text, text, uuid, text, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.place_cod_order_item(text, text, text, text, uuid, text, integer) TO anon, authenticated, service_role;
+
 -- ============================================================================
 -- 7. Seed Default Product (Idempotent — Preserves Admin Product Edits)
 -- ============================================================================
@@ -334,6 +497,7 @@ INSERT INTO public.products (
   slug,
   title,
   tagline,
+  category,
   description,
   features,
   specifications,
@@ -345,11 +509,16 @@ INSERT INTO public.products (
   price_single_pkr,
   price_bundle_pkr,
   bundle_savings_pkr,
+  compare_at_single_pkr,
+  is_featured,
+  is_flash_deal,
+  in_stock,
   is_active
 ) VALUES (
   'automatic-water-dispenser-pump',
   'Automatic Water Dispenser Pump',
   'Make Drinking Water Easier Every Day!',
+  'Daily Essentials',
   'Make everyday water dispensing easier with this compact automatic rechargeable water bottle pump. Simply attach it to a compatible large water bottle and dispense water conveniently with one-touch operation. Its compact design and rechargeable battery make it a practical everyday household essential.',
   '["One-Touch Automatic Water Dispensing","1200mAh Rechargeable Battery","USB Rechargeable","Compatible with 19L Water Bottles","Suitable 11L / 15L Bottle Necks","Compact and Portable Design","Convenient Everyday Use"]'::jsonb,
   '[{"label":"Product Type","value":"Automatic Water Dispenser Pump"},{"label":"Operation","value":"One-Touch Electric Pump"},{"label":"Battery Capacity","value":"1200mAh"},{"label":"Charging","value":"USB Rechargeable"},{"label":"Main Compatibility","value":"19L Water Bottles"},{"label":"Additional Compatibility","value":"Suitable 11L / 15L Bottle Necks"},{"label":"Cooling","value":"Not Available"},{"label":"Filtration","value":"Not Available"}]'::jsonb,
@@ -361,8 +530,95 @@ INSERT INTO public.products (
   1500,
   2800,
   200,
+  1950,
+  true,
+  true,
+  true,
   true
 ) ON CONFLICT (slug) DO NOTHING;
+
+-- ============================================================================
+-- 8. Storefront CMS Settings Singleton & Product Media Storage Bucket
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS public.storefront_settings (
+  id text PRIMARY KEY DEFAULT 'default',
+  content jsonb NOT NULL DEFAULT '{}'::jsonb,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.storefront_settings ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "storefront_settings_public_read" ON public.storefront_settings;
+CREATE POLICY "storefront_settings_public_read" ON public.storefront_settings
+  FOR SELECT USING (true);
+
+DROP POLICY IF EXISTS "storefront_settings_admin_write" ON public.storefront_settings;
+CREATE POLICY "storefront_settings_admin_write" ON public.storefront_settings
+  FOR ALL USING (public.is_authorized_admin())
+  WITH CHECK (public.is_authorized_admin());
+
+GRANT SELECT ON public.storefront_settings TO anon, authenticated;
+GRANT INSERT, UPDATE, DELETE ON public.storefront_settings TO authenticated;
+GRANT ALL ON public.storefront_settings TO service_role;
+
+INSERT INTO public.storefront_settings (id, content)
+VALUES ('default', '{}'::jsonb)
+ON CONFLICT (id) DO NOTHING;
+
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES (
+  'product-media',
+  'product-media',
+  true,
+  26214400,
+  ARRAY[
+    'image/jpeg',
+    'image/jpg',
+    'image/png',
+    'image/webp',
+    'image/gif',
+    'image/avif',
+    'video/mp4',
+    'video/webm',
+    'video/quicktime'
+  ]::text[]
+)
+ON CONFLICT (id) DO UPDATE SET
+  public = true,
+  file_size_limit = EXCLUDED.file_size_limit,
+  allowed_mime_types = EXCLUDED.allowed_mime_types;
+
+DROP POLICY IF EXISTS "product_media_public_read" ON storage.objects;
+CREATE POLICY "product_media_public_read" ON storage.objects
+  FOR SELECT USING (bucket_id = 'product-media');
+
+DROP POLICY IF EXISTS "product_media_admin_insert" ON storage.objects;
+CREATE POLICY "product_media_admin_insert" ON storage.objects
+  FOR INSERT TO authenticated
+  WITH CHECK (
+    bucket_id = 'product-media'
+    AND lower(coalesce(auth.jwt() ->> 'email', '')) = 'abdunofficial360@gmail.com'
+  );
+
+DROP POLICY IF EXISTS "product_media_admin_update" ON storage.objects;
+CREATE POLICY "product_media_admin_update" ON storage.objects
+  FOR UPDATE TO authenticated
+  USING (
+    bucket_id = 'product-media'
+    AND lower(coalesce(auth.jwt() ->> 'email', '')) = 'abdunofficial360@gmail.com'
+  )
+  WITH CHECK (
+    bucket_id = 'product-media'
+    AND lower(coalesce(auth.jwt() ->> 'email', '')) = 'abdunofficial360@gmail.com'
+  );
+
+DROP POLICY IF EXISTS "product_media_admin_delete" ON storage.objects;
+CREATE POLICY "product_media_admin_delete" ON storage.objects
+  FOR DELETE TO authenticated
+  USING (
+    bucket_id = 'product-media'
+    AND lower(coalesce(auth.jwt() ->> 'email', '')) = 'abdunofficial360@gmail.com'
+  );
 
 -- Refresh PostgREST schema & privilege cache immediately
 NOTIFY pgrst, 'reload schema';

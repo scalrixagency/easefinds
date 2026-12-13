@@ -25,11 +25,13 @@ export function trackPageView(): void {
 export function trackViewContent(params: {
   contentId: string;
   contentName: string;
+  contentCategory?: string;
   valuePkr: number;
 }): void {
   safeFbq('track', 'ViewContent', {
     content_ids: [params.contentId],
     content_name: params.contentName,
+    ...(params.contentCategory ? { content_category: params.contentCategory } : {}),
     content_type: 'product',
     value: params.valuePkr,
     currency: 'PKR',
@@ -64,28 +66,39 @@ export function trackPurchase(params: {
   eventId?: string;
   orderId: string;
   contentId: string;
+  contentIds?: string[];
   contentName: string;
   quantity: number;
   unitPricePkr: number;
   totalPkr: number;
+  contents?: Array<{ id: string; quantity: number; item_price: number }>;
 }): void {
   const dedupEventId = params.eventId || `purchase_${params.orderId}`;
+  const resolvedContentIds =
+    params.contentIds && params.contentIds.length > 0
+      ? params.contentIds
+      : [params.contentId];
+  const resolvedContents =
+    params.contents && params.contents.length > 0
+      ? params.contents
+      : [
+          {
+            id: params.contentId,
+            quantity: params.quantity,
+            item_price: params.unitPricePkr,
+          },
+        ];
+
   safeFbq(
     'track',
     'Purchase',
     {
       order_id: params.orderId,
-      content_ids: [params.contentId],
+      content_ids: resolvedContentIds,
       content_name: params.contentName,
       content_type: 'product',
       num_items: params.quantity,
-      contents: [
-        {
-          id: params.contentId,
-          quantity: params.quantity,
-          item_price: params.unitPricePkr,
-        },
-      ],
+      contents: resolvedContents,
       value: params.totalPkr,
       currency: 'PKR',
     },

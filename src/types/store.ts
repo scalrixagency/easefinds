@@ -1,3 +1,11 @@
+export const PRODUCT_CATEGORIES = [
+  'Daily Essentials',
+  'Tech & Gadgets',
+  'Health & Wellness',
+] as const;
+
+export type ProductCategory = (typeof PRODUCT_CATEGORIES)[number];
+
 export interface ProductImage {
   id: string;
   src: string;
@@ -48,6 +56,7 @@ export interface ProductFaqItem {
 
 export interface CustomerReviewItem {
   id: string;
+  productId?: string;
   name: string;
   city?: string;
   rating: number;
@@ -61,6 +70,7 @@ export interface LiveProductRecord {
   slug: string;
   title: string;
   tagline: string;
+  category?: ProductCategory | string;
   description: string;
   features: string[];
   specifications: ProductSpecification[];
@@ -71,20 +81,34 @@ export interface LiveProductRecord {
     description?: string;
     note?: string;
   };
+  faq_items?: ProductFaqItem[];
   images: ProductImage[];
   offers: ProductOffer[];
   price_single_pkr: number;
   price_bundle_pkr: number;
   bundle_savings_pkr: number;
+  compare_at_single_pkr?: number | null;
+  is_featured?: boolean;
+  is_flash_deal?: boolean;
+  in_stock?: boolean;
   is_active: boolean;
+}
+
+export interface ProductRatingSummary {
+  average: number;
+  count: number;
 }
 
 export interface CartItem {
   productId?: string;
+  slug?: string;
+  category?: string;
   offerId: ProductOffer['id'];
   title: string;
   offerLabel: string;
   unitPricePkr: number;
+  priceSinglePkr?: number;
+  priceBundlePkr?: number;
   quantity: number;
   imageSrc: string;
 }
@@ -150,3 +174,47 @@ export interface ServerConfigStatus {
   supabaseBrowserConfigured: boolean;
   adminEmailConfigured: boolean;
 }
+
+export interface StorefrontHeroSlide {
+  id: string;
+  eyebrow: string;
+  title: string;
+  subtitle: string;
+  ctaLabel: string;
+  badgeText: string;
+  targetSlug?: string;
+  targetCategory?: ProductCategory | 'all' | 'deals';
+  imageSrc: string;
+  themeBg: string;
+  isBannerImage?: boolean;
+}
+
+export interface StorefrontCategoryMeta {
+  id: ProductCategory;
+  label: string;
+  subtitle: string;
+  promoTag: string;
+  accentColor: string;
+}
+
+export interface StorefrontAssuranceItem {
+  id: string;
+  title: string;
+  subtitle: string;
+}
+
+export interface StorefrontContentConfig {
+  heroBannerAlt?: string;
+  bannerStripHeadline: string;
+  bannerStripSubtext: string;
+  bannerPrimaryCtaLabel: string;
+  bannerSecondaryProductSlug: string;
+  bannerSecondaryCtaLabel: string;
+  heroSlides: StorefrontHeroSlide[];
+  categories: StorefrontCategoryMeta[];
+  reviewsHeading: string;
+  assurances: StorefrontAssuranceItem[];
+  faqs: ProductFaqItem[];
+  updatedAt?: string;
+}
+

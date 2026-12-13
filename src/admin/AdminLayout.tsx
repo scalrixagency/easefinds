@@ -1,6 +1,7 @@
 import {
   ExternalLink,
   LayoutDashboard,
+  LayoutTemplate,
   LogOut,
   Menu,
   MessageSquare,
@@ -17,6 +18,7 @@ const NAV_ITEMS = [
   { to: '/admin', label: 'Overview', icon: LayoutDashboard, end: true },
   { to: '/admin/orders', label: 'Orders', icon: ShoppingCart, end: false },
   { to: '/admin/products', label: 'Products', icon: Package, end: false },
+  { to: '/admin/storefront', label: 'Storefront', icon: LayoutTemplate, end: false },
   { to: '/admin/reviews', label: 'Reviews', icon: MessageSquare, end: false },
 ];
 

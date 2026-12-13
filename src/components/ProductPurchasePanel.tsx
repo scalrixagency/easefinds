@@ -8,12 +8,16 @@ import {
   Star,
   Truck,
 } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { buildWhatsAppOrderUrl, formatPkr, PRODUCT_DATA } from '../data/product';
 import type { CartItem, ProductOffer } from '../types/store';
 
 interface ProductPurchasePanelProps {
   title: string;
   tagline: string;
+  category?: string;
+  inStock?: boolean;
+  keyHighlights?: string[];
   offers: ProductOffer[];
   selectedOffer: ProductOffer;
   pieceQuantity: number;
@@ -33,6 +37,9 @@ interface ProductPurchasePanelProps {
 export function ProductPurchasePanel({
   title,
   tagline,
+  category,
+  inStock = true,
+  keyHighlights,
   offers,
   selectedOffer,
   pieceQuantity,
@@ -50,29 +57,47 @@ export function ProductPurchasePanel({
 }: ProductPurchasePanelProps) {
   const whatsappOrderUrl = buildWhatsAppOrderUrl(effectiveItems);
   const singleOffer = offers.find((o) => o.id === 'single') || offers[0];
+  const bundleOffer = offers.find((o) => o.id === 'bundle-2' || o.pieces === 2);
+  const bundleTwoSavings =
+    singleOffer && bundleOffer
+      ? Math.max(0, singleOffer.pricePkr * 2 - bundleOffer.pricePkr)
+      : 200;
+  const isPairUnit = Boolean(singleOffer?.label.toLowerCase().includes('pair'));
   const totalPieces = pieceQuantity;
   const unbundledTotal = singleOffer ? singleOffer.pricePkr * totalPieces : effectiveLineTotal;
+  const highlightsToRender =
+    keyHighlights && keyHighlights.length > 0
+      ? keyHighlights.slice(0, 3)
+      : [
+          'One-touch automatic electric dispensing',
+          '1200mAh USB rechargeable battery',
+          'Fits 19L & suitable 11L / 15L bottles',
+        ];
 
   return (
     <div className="flex flex-col min-w-0 w-full">
       {/* Breadcrumb (desktop >= 768px) */}
       <nav aria-label="Breadcrumb" className="hidden md:block mb-3">
         <ol className="flex items-center flex-wrap gap-1.5 text-xs text-[#64748B]">
-          {PRODUCT_DATA.breadcrumb.map((crumb, index) => {
-            const isLast = index === PRODUCT_DATA.breadcrumb.length - 1;
-            return (
-              <li key={crumb} className="inline-flex items-center gap-1.5">
-                {index > 0 && (
-                  <span aria-hidden="true" className="text-[#CBD5E1]">
-                    /
-                  </span>
-                )}
-                <span className={isLast ? 'text-[#07234B] font-medium' : ''}>
-                  {isLast ? title : crumb}
-                </span>
-              </li>
-            );
-          })}
+          <li className="inline-flex items-center gap-1.5">
+            <Link to="/" className="hover:text-[#07234B] transition-colors">
+              Home
+            </Link>
+          </li>
+          <li className="inline-flex items-center gap-1.5">
+            <span aria-hidden="true" className="text-[#CBD5E1]">
+              /
+            </span>
+            <Link to="/" className="hover:text-[#07234B] transition-colors">
+              {category || 'Daily Essentials'}
+            </Link>
+          </li>
+          <li className="inline-flex items-center gap-1.5">
+            <span aria-hidden="true" className="text-[#CBD5E1]">
+              /
+            </span>
+            <span className="text-[#07234B] font-medium">{title}</span>
+          </li>
         </ol>
       </nav>
 
@@ -146,18 +171,12 @@ export function ProductPurchasePanel({
         aria-label="Key product highlights"
         className="mt-2.5 md:mt-4 flex flex-col gap-1 text-xs md:text-[13px] text-[#334155] min-w-0"
       >
-        <li className="flex items-start gap-1.5 min-w-0">
-          <Check className="w-3.5 h-3.5 text-[#008B8B] shrink-0 mt-0.5" aria-hidden="true" />
-          <span className="min-w-0 break-words">One-touch automatic electric dispensing</span>
-        </li>
-        <li className="flex items-start gap-1.5 min-w-0">
-          <Check className="w-3.5 h-3.5 text-[#008B8B] shrink-0 mt-0.5" aria-hidden="true" />
-          <span className="min-w-0 break-words">1200mAh USB rechargeable battery</span>
-        </li>
-        <li className="flex items-start gap-1.5 min-w-0">
-          <Check className="w-3.5 h-3.5 text-[#008B8B] shrink-0 mt-0.5" aria-hidden="true" />
-          <span className="min-w-0 break-words">Fits 19L &amp; suitable 11L / 15L bottles</span>
-        </li>
+        {highlightsToRender.map((highlight, idx) => (
+          <li key={`${highlight}-${idx}`} className="flex items-start gap-1.5 min-w-0">
+            <Check className="w-3.5 h-3.5 text-[#008B8B] shrink-0 mt-0.5" aria-hidden="true" />
+            <span className="min-w-0 break-words">{highlight}</span>
+          </li>
+        ))}
       </ul>
 
       <div className="my-3 md:my-5 border-t border-[#E5E7EB]" />
@@ -168,9 +187,9 @@ export function ProductPurchasePanel({
           <span className="text-xs md:text-sm font-medium text-[#07234B]">
             Select Package
           </span>
-          {offers.some((o) => Boolean(o.savingsNote)) && (
+          {offers.some((o) => Boolean(o.savingsNote)) && bundleTwoSavings > 0 && (
             <span className="text-[11px] md:text-xs font-medium text-[#F47D15] break-words">
-              Bundle &amp; Save Rs. 200 on 2 Pcs
+              Bundle &amp; Save {formatPkr(bundleTwoSavings)} on 2 Pcs
             </span>
           )}
         </div>
@@ -200,7 +219,7 @@ export function ProductPurchasePanel({
                 <div className="min-w-0 flex-1">
                   <span className="block text-xs md:text-sm font-semibold text-[#07234B] tabular-nums leading-snug break-words">
                     {isBundle
-                      ? `Buy 2 Pcs — ${formatPkr(offer.pricePkr)}`
+                      ? `${isPairUnit ? 'Buy 2 Pairs' : 'Buy 2 Pcs'} — ${formatPkr(offer.pricePkr)}`
                       : `${offer.label} — ${formatPkr(offer.pricePkr)}`}
                   </span>
                   {offer.savingsNote ? (
@@ -241,8 +260,10 @@ export function ProductPurchasePanel({
           </label>
           <span className="text-xs text-[#64748B] tabular-nums">
             {totalPieces === 1
-              ? '1 piece'
-              : `${totalPieces} pieces (${formatPkr(perPieceBundlePrice)}/pc)`}
+              ? isPairUnit
+                ? '1 pair'
+                : '1 piece'
+              : `${totalPieces} ${isPairUnit ? 'pairs' : 'pieces'} (${formatPkr(perPieceBundlePrice)}/${isPairUnit ? 'pair' : 'pc'})`}
           </span>
         </div>
 
@@ -288,23 +309,27 @@ export function ProductPurchasePanel({
           {/* Prominent Order Now Button */}
           <button
             type="button"
+            disabled={!inStock}
             onClick={onBuyNow}
             aria-label={`Order Now for ${formatPkr(effectiveLineTotal)}`}
-            className="min-w-0 flex-1 min-h-[44px] md:min-h-[48px] px-3 md:px-6 rounded-md bg-[#07234B] hover:bg-[#051A38] active:scale-[0.985] shadow-xs hover:shadow-sm text-white text-sm md:text-[15px] font-semibold transition-all duration-150 inline-flex items-center justify-center gap-1.5 text-center cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#07234B]"
+            className="min-w-0 flex-1 min-h-[44px] md:min-h-[48px] px-3 md:px-6 rounded-md bg-[#07234B] hover:bg-[#051A38] disabled:bg-[#CBD5E1] disabled:cursor-not-allowed active:scale-[0.985] shadow-xs hover:shadow-sm text-white text-sm md:text-[15px] font-semibold transition-all duration-150 inline-flex items-center justify-center gap-1.5 text-center cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#07234B]"
           >
-            <span>Order Now</span>
-            <span className="hidden min-[380px]:inline text-white/90 font-medium tabular-nums">
-              · {formatPkr(effectiveLineTotal)}
-            </span>
+            <span>{inStock ? 'Order Now' : 'Out of Stock'}</span>
+            {inStock && (
+              <span className="hidden min-[380px]:inline text-white/90 font-medium tabular-nums">
+                · {formatPkr(effectiveLineTotal)}
+              </span>
+            )}
           </button>
         </div>
 
-        {/* Secondary Row: Desktop Add to Cart + WhatsApp Button (Mobile uses sticky bottom Add to Cart bar) */}
-        <div className="mt-2.5 flex items-stretch gap-2 md:gap-3 min-w-0">
+        {/* Secondary Row: Add to Cart + WhatsApp Button */}
+        <div className="mt-2.5 flex flex-col sm:flex-row items-stretch gap-2 md:gap-3 min-w-0">
           <button
             type="button"
+            disabled={!inStock}
             onClick={onAddToCart}
-            className="hidden md:inline-flex min-w-0 flex-1 min-h-[44px] px-4 rounded-md border border-[#008B8B] bg-white text-[#007474] hover:bg-[#008B8B]/5 active:scale-[0.985] text-sm font-semibold transition-all duration-150 items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#008B8B]"
+            className="inline-flex min-w-0 flex-1 min-h-[44px] px-4 rounded-md border border-[#008B8B] bg-white text-[#007474] hover:bg-[#008B8B]/5 disabled:opacity-50 disabled:cursor-not-allowed active:scale-[0.985] text-sm font-semibold transition-all duration-150 items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#008B8B]"
           >
             {justAdded ? (
               <>
@@ -312,7 +337,7 @@ export function ProductPurchasePanel({
                 <span>Added to Cart</span>
               </>
             ) : (
-              <span>Add to Cart</span>
+              <span>{inStock ? 'Add to Cart' : 'Currently Unavailable'}</span>
             )}
           </button>
 
@@ -321,7 +346,7 @@ export function ProductPurchasePanel({
             target="_blank"
             rel="noopener noreferrer"
             aria-label={`Order ${totalPieces} ${totalPieces === 1 ? 'piece' : 'pieces'} on WhatsApp`}
-            className="w-full md:w-auto md:shrink-0 min-h-[42px] md:min-h-[44px] px-3 md:px-4 rounded-md border border-[#15803D] bg-[#F0FDF4] hover:bg-[#DCFCE7] active:scale-[0.985] text-[#166534] text-xs md:text-sm font-semibold transition-all duration-150 inline-flex items-center justify-center gap-1.5 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#15803D]"
+            className="w-full sm:w-auto sm:shrink-0 min-h-[44px] px-3 md:px-4 rounded-md border border-[#15803D] bg-[#F0FDF4] hover:bg-[#DCFCE7] active:scale-[0.985] text-[#166534] text-xs md:text-sm font-semibold transition-all duration-150 inline-flex items-center justify-center gap-1.5 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#15803D]"
           >
             <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>Order on WhatsApp</span>

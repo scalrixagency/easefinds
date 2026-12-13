@@ -19,6 +19,15 @@ import {
   getServerSupabaseClients,
 } from './supabase.ts';
 
+import {
+  DEFAULT_CATALOG_PRODUCTS,
+  type SeedCatalogProduct,
+} from './defaultCatalog.ts';
+import {
+  DEFAULT_SERVER_STOREFRONT_CONTENT,
+  sanitizeStorefrontContent,
+} from './storefrontSettings.ts';
+
 dotenv.config();
 
 const VALID_ORDER_STATUSES = [
@@ -32,13 +41,34 @@ const VALID_ORDER_STATUSES = [
 
 type OrderStatus = (typeof VALID_ORDER_STATUSES)[number];
 
+const VALID_PRODUCT_CATEGORIES = [
+  'Daily Essentials',
+  'Tech & Gadgets',
+  'Health & Wellness',
+] as const;
+
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+const PRODUCT_EXTENDED_COLUMNS =
+  'id, slug, title, tagline, category, description, features, specifications, box_contents, how_to_use, compatibility, faq_items, images, offers, price_single_pkr, price_bundle_pkr, bundle_savings_pkr, compare_at_single_pkr, is_featured, is_flash_deal, in_stock, is_active, created_at, updated_at';
+
+const PRODUCT_BASE_COLUMNS =
+  'id, slug, title, tagline, description, features, specifications, box_contents, how_to_use, compatibility, images, offers, price_single_pkr, price_bundle_pkr, bundle_savings_pkr, is_active, created_at, updated_at';
 
 function generateOrderNumber(): string {
   const datePart = new Date().toISOString().slice(2, 10).replace(/-/g, '');
   const randomPart = crypto.randomInt(1000, 9999);
   return `EF-${datePart}-${randomPart}`;
+}
+
+function slugifyProductTitle(title: string): string {
+  const base = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+  return base || `product-${Date.now()}`;
 }
 
 interface OrderOfferInfo {
@@ -53,18 +83,93 @@ interface ProductDbRow {
   slug: string;
   title: string;
   tagline: string;
+  category?: string;
   description: string;
   features: unknown;
   specifications: unknown;
   box_contents: unknown;
   how_to_use: unknown;
   compatibility: unknown;
+  faq_items?: unknown;
   images: unknown;
   offers: unknown;
   price_single_pkr: number;
   price_bundle_pkr: number;
   bundle_savings_pkr: number;
+  compare_at_single_pkr?: number | null;
+  is_featured?: boolean;
+  is_flash_deal?: boolean;
+  in_stock?: boolean;
   is_active: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+const FALLBACK_BY_SLUG = new Map<string, SeedCatalogProduct>(
+  DEFAULT_CATALOG_PRODUCTS.map((p) => [p.slug, p])
+);
+
+function enrichProductRow(row: ProductDbRow) {
+  const seed = FALLBACK_BY_SLUG.get(row.slug);
+  const hasOnlyPlaceholderArt =
+    Array.isArray(row.images) &&
+    (row.images.length === 0 ||
+      row.images.every((img) => {
+        const src =
+          img && typeof img === 'object' ? String((img as Record<string, unknown>).src || '') : '';
+        return src.startsWith('art:');
+      }));
+
+  return {
+    ...row,
+    images:
+      hasOnlyPlaceholderArt && seed?.images && seed.images.length > 0
+        ? seed.images
+        : row.images,
+    category: row.category || seed?.category || 'Daily Essentials',
+    compare_at_single_pkr:
+      row.compare_at_single_pkr !== undefined
+        ? row.compare_at_single_pkr
+        : seed?.compare_at_single_pkr ?? null,
+    is_featured:
+      typeof row.is_featured === 'boolean' ? row.is_featured : seed?.is_featured ?? false,
+    is_flash_deal:
+      typeof row.is_flash_deal === 'boolean'
+        ? row.is_flash_deal
+        : seed?.is_flash_deal ?? false,
+    in_stock: typeof row.in_stock === 'boolean' ? row.in_stock : seed?.in_stock ?? true,
+    specifications:
+      Array.isArray(row.specifications) && row.specifications.length > 0
+        ? row.specifications
+        : seed?.specifications || [],
+    box_contents:
+      Array.isArray(row.box_contents) && row.box_contents.length > 0
+        ? row.box_contents
+        : seed?.box_contents || [],
+    how_to_use:
+      Array.isArray(row.how_to_use) && row.how_to_use.length > 0
+        ? row.how_to_use
+        : seed?.how_to_use || [],
+    compatibility:
+      row.compatibility &&
+      typeof row.compatibility === 'object' &&
+      Object.keys(row.compatibility as Record<string, unknown>).length > 0
+        ? row.compatibility
+        : seed?.compatibility || {},
+    faq_items:
+      Array.isArray(row.faq_items) && row.faq_items.length > 0
+        ? row.faq_items
+        : seed?.faq_items || [],
+  };
+}
+
+function isUndefinedColumnError(
+  err: { code?: string; message?: string } | null | undefined
+): boolean {
+  if (!err) return false;
+  if (err.code === '42703' || err.code === 'PGRST204') return true;
+  const msg = (err.message || '').toLowerCase();
+  return msg.includes('column') && msg.includes('does not exist');
 }
 
 function resolveProductOffers(product: ProductDbRow): OrderOfferInfo[] {
@@ -119,7 +224,7 @@ function isPermissionOrRlsError(
 
 export function createApiApp(): express.Express {
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '4mb' }));
 
   const VALID_REVIEW_STATUSES = ['pending', 'approved', 'rejected'] as const;
   type ReviewStatus = (typeof VALID_REVIEW_STATUSES)[number];
@@ -198,17 +303,136 @@ export function createApiApp(): express.Express {
   });
 
   // =========================================================================
-  // Public Storefront: Read Active Product
+  // Public Storefront: Multi-Category Catalog, Single Product & CMS Content
   // =========================================================================
-  app.get('/api/product', requireVercelDeployment, async (_req: Request, res: Response) => {
+  app.get('/api/products', requireVercelDeployment, async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     const { admin, pub } = getServerSupabaseClients();
     const candidates = [admin, pub].filter(
       (c): c is NonNullable<typeof c> => Boolean(c)
     );
+
+    const categoryFilter = String(req.query.category || '').trim();
+    const searchQuery = String(req.query.q || '').trim().toLowerCase();
+    const featuredOnly = req.query.featured === 'true';
+    const dealOnly = req.query.deal === 'true';
+
+    const applyFilters = (list: ReturnType<typeof enrichProductRow>[]) =>
+      list.filter((p) => {
+        if (categoryFilter && categoryFilter !== 'all' && p.category !== categoryFilter) {
+          return false;
+        }
+        if (featuredOnly && !p.is_featured) return false;
+        if (dealOnly && !p.is_flash_deal) return false;
+        if (searchQuery) {
+          const hay = `${p.title} ${p.tagline} ${p.category} ${p.description}`.toLowerCase();
+          if (!hay.includes(searchQuery)) return false;
+        }
+        return true;
+      });
+
     if (candidates.length === 0) {
+      const enrichedFallback = DEFAULT_CATALOG_PRODUCTS.map((p) =>
+        enrichProductRow(p as unknown as ProductDbRow)
+      );
       res.json({
         configured: false,
-        product: null,
+        products: applyFilters(enrichedFallback),
+        error: getMissingServerSupabaseConfigMessage(),
+      });
+      return;
+    }
+
+    let dbRows: ProductDbRow[] | null = null;
+    let usedClient: NonNullable<typeof admin | typeof pub> | null = null;
+    let lastError: { message?: string } | null = null;
+
+    for (const client of candidates) {
+      let queryRes: {
+        data: unknown;
+        error: { code?: string; message?: string } | null;
+      } = await client
+        .from('products')
+        .select(PRODUCT_EXTENDED_COLUMNS)
+        .eq('is_active', true)
+        .order('created_at', { ascending: true });
+
+      if (queryRes.error && isUndefinedColumnError(queryRes.error)) {
+        queryRes = await client
+          .from('products')
+          .select(PRODUCT_BASE_COLUMNS)
+          .eq('is_active', true)
+          .order('created_at', { ascending: true });
+      }
+
+      if (!queryRes.error && Array.isArray(queryRes.data)) {
+        dbRows = queryRes.data as ProductDbRow[];
+        usedClient = client;
+        break;
+      }
+      lastError = queryRes.error;
+    }
+
+    if (!dbRows) {
+      const enrichedFallback = DEFAULT_CATALOG_PRODUCTS.map((p) =>
+        enrichProductRow(p as unknown as ProductDbRow)
+      );
+      res.json({
+        configured: true,
+        schemaReady: false,
+        products: applyFilters(enrichedFallback),
+        error: lastError?.message,
+      });
+      return;
+    }
+
+    const enrichedDb = dbRows.map(enrichProductRow);
+    const knownDbSlugs = new Set(enrichedDb.map((p) => p.slug));
+
+    // Check all DB slugs (including hidden is_active = false rows when admin client is available)
+    // so intentionally hidden or archived products are not re-injected from fallback defaults.
+    if (admin || usedClient) {
+      const slugInspector = admin || usedClient!;
+      const { data: allSlugs } = await slugInspector.from('products').select('slug');
+      if (Array.isArray(allSlugs)) {
+        for (const s of allSlugs) {
+          if (s && typeof s.slug === 'string') {
+            knownDbSlugs.add(s.slug);
+          }
+        }
+      }
+    }
+
+    // Only inject curated defaults if genuinely not yet seeded into public.products
+    const merged = [
+      ...enrichedDb,
+      ...DEFAULT_CATALOG_PRODUCTS.filter((seed) => !knownDbSlugs.has(seed.slug)).map((seed) =>
+        enrichProductRow(seed as unknown as ProductDbRow)
+      ),
+    ];
+
+    res.json({
+      configured: true,
+      schemaReady: true,
+      products: applyFilters(merged),
+    });
+  });
+
+  app.get('/api/product', requireVercelDeployment, async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const requestedSlug = String(req.query.slug || '').trim();
+    const { admin, pub } = getServerSupabaseClients();
+    const candidates = [admin, pub].filter(
+      (c): c is NonNullable<typeof c> => Boolean(c)
+    );
+
+    if (candidates.length === 0) {
+      const seed = requestedSlug
+        ? FALLBACK_BY_SLUG.get(requestedSlug) || DEFAULT_CATALOG_PRODUCTS[0]
+        : DEFAULT_CATALOG_PRODUCTS[0];
+      res.json({
+        configured: false,
+        product: seed || null,
         error: getMissingServerSupabaseConfigMessage(),
       });
       return;
@@ -217,21 +441,61 @@ export function createApiApp(): express.Express {
     try {
       let lastError: { message?: string } | null = null;
       for (const client of candidates) {
-        const { data, error } = await client
-          .from('products')
-          .select(
-            'id, slug, title, tagline, description, features, specifications, box_contents, how_to_use, compatibility, images, offers, price_single_pkr, price_bundle_pkr, bundle_savings_pkr, is_active'
-          )
-          .eq('is_active', true)
-          .order('created_at', { ascending: true })
-          .limit(1)
-          .maybeSingle();
+        const buildQuery = (columns: string) => {
+          let q = client
+            .from('products')
+            .select(columns)
+            .eq('is_active', true);
+          if (requestedSlug) {
+            q = q.eq('slug', requestedSlug);
+          } else {
+            q = q.order('created_at', { ascending: true });
+          }
+          return q.limit(1).maybeSingle();
+        };
 
-        if (!error) {
-          res.json({ configured: true, product: data || null, schemaReady: true });
+        let result = await buildQuery(PRODUCT_EXTENDED_COLUMNS);
+        if (result.error && isUndefinedColumnError(result.error)) {
+          result = await buildQuery(PRODUCT_BASE_COLUMNS);
+        }
+
+        if (!result.error) {
+          if (result.data) {
+            res.json({
+              configured: true,
+              product: enrichProductRow(result.data as unknown as ProductDbRow),
+              schemaReady: true,
+            });
+            return;
+          }
+          if (requestedSlug && FALLBACK_BY_SLUG.has(requestedSlug)) {
+            let isExplicitlyHidden = false;
+            if (admin) {
+              const { data: hiddenCheck } = await admin
+                .from('products')
+                .select('id')
+                .eq('slug', requestedSlug)
+                .limit(1)
+                .maybeSingle();
+              if (hiddenCheck?.id) {
+                isExplicitlyHidden = true;
+              }
+            }
+            if (!isExplicitlyHidden) {
+              res.json({
+                configured: true,
+                product: enrichProductRow(
+                  FALLBACK_BY_SLUG.get(requestedSlug)! as unknown as ProductDbRow
+                ),
+                schemaReady: true,
+              });
+              return;
+            }
+          }
+          res.json({ configured: true, product: null, schemaReady: true });
           return;
         }
-        lastError = error;
+        lastError = result.error;
       }
 
       res.json({
@@ -245,39 +509,113 @@ export function createApiApp(): express.Express {
     }
   });
 
+  app.get(
+    '/api/storefront-content',
+    requireVercelDeployment,
+    async (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      const { admin, pub } = getServerSupabaseClients();
+      const candidates = [admin, pub].filter(
+        (c): c is NonNullable<typeof c> => Boolean(c)
+      );
+
+      if (candidates.length === 0) {
+        res.json({
+          configured: false,
+          content: DEFAULT_SERVER_STOREFRONT_CONTENT,
+        });
+        return;
+      }
+
+      for (const client of candidates) {
+        try {
+          const { data, error } = await client
+            .from('storefront_settings')
+            .select('content, updated_at')
+            .eq('id', 'default')
+            .maybeSingle();
+
+          if (!error) {
+            const merged = sanitizeStorefrontContent(
+              data?.content,
+              data?.updated_at ? String(data.updated_at) : undefined
+            );
+            res.json({
+              configured: true,
+              schemaReady: true,
+              content: merged,
+            });
+            return;
+          }
+        } catch {
+          // Try next client or default
+        }
+      }
+
+      res.json({
+        configured: true,
+        schemaReady: false,
+        content: DEFAULT_SERVER_STOREFRONT_CONTENT,
+      });
+    }
+  );
+
   // =========================================================================
-  // Public Storefront: Independent Star Ratings
+  // Public Storefront: Independent Star Ratings (Overall + Per-Product)
   // =========================================================================
-  app.get('/api/ratings', requireVercelDeployment, async (_req: Request, res: Response) => {
+  app.get('/api/ratings', requireVercelDeployment, async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const productIdParam = String(req.query.productId || '').trim();
     const { admin, pub } = getServerSupabaseClients();
     const client = admin || pub;
     if (!client) {
-      res.json({ ratings: [], average: 0, count: 0 });
+      res.json({ ratings: [], average: 0, count: 0, byProductId: {} });
       return;
     }
 
     try {
       const { data, error } = await client
         .from('ratings')
-        .select('rating')
+        .select('product_id, rating')
         .order('created_at', { ascending: false })
-        .limit(1000);
+        .limit(1500);
 
       if (error || !Array.isArray(data)) {
-        res.json({ ratings: [], average: 0, count: 0 });
+        res.json({ ratings: [], average: 0, count: 0, byProductId: {} });
         return;
       }
 
-      const values = data
-        .map((row) => Number(row.rating))
-        .filter((val) => Number.isFinite(val) && val >= 1 && val <= 5);
-      const count = values.length;
-      const average =
-        count > 0 ? values.reduce((sum, val) => sum + val, 0) / count : 0;
+      const byProductMap: Record<string, number[]> = {};
+      const filteredValues: number[] = [];
 
-      res.json({ ratings: values, average, count });
+      for (const row of data) {
+        const val = Number(row.rating);
+        if (!Number.isFinite(val) || val < 1 || val > 5) continue;
+        const pid = row.product_id ? String(row.product_id) : 'default';
+        if (!byProductMap[pid]) byProductMap[pid] = [];
+        byProductMap[pid].push(val);
+
+        if (!productIdParam || pid === productIdParam) {
+          filteredValues.push(val);
+        }
+      }
+
+      const byProductId: Record<string, { average: number; count: number }> = {};
+      for (const [pid, vals] of Object.entries(byProductMap)) {
+        const sum = vals.reduce((acc, v) => acc + v, 0);
+        byProductId[pid] = {
+          average: vals.length > 0 ? sum / vals.length : 0,
+          count: vals.length,
+        };
+      }
+
+      const count = filteredValues.length;
+      const average =
+        count > 0 ? filteredValues.reduce((sum, val) => sum + val, 0) / count : 0;
+
+      res.json({ ratings: filteredValues, average, count, byProductId });
     } catch {
-      res.json({ ratings: [], average: 0, count: 0 });
+      res.json({ ratings: [], average: 0, count: 0, byProductId: {} });
     }
   });
 
@@ -293,29 +631,34 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    const rawRating = Math.round(Number((req.body as { rating?: number })?.rating));
+    const body = req.body as { rating?: number; productId?: string; slug?: string };
+    const rawRating = Math.round(Number(body?.rating));
     if (!Number.isFinite(rawRating) || rawRating < 1 || rawRating > 5) {
       res.status(400).json({ error: 'Please select a star rating from 1 to 5.' });
       return;
     }
 
     const clients = [admin, pub].filter((c): c is NonNullable<typeof c> => Boolean(c));
-    let productId: string | null = null;
-    for (const c of clients) {
-      try {
-        const { data: product, error } = await c
-          .from('products')
-          .select('id')
-          .eq('is_active', true)
-          .order('created_at', { ascending: true })
-          .limit(1)
-          .maybeSingle();
-        if (!error && product?.id) {
-          productId = product.id;
-          break;
+    let productId: string | null =
+      body.productId && UUID_REGEX.test(body.productId) ? body.productId : null;
+
+    if (!productId) {
+      for (const c of clients) {
+        try {
+          let q = c.from('products').select('id').eq('is_active', true);
+          if (body.slug) {
+            q = q.eq('slug', String(body.slug).trim());
+          } else {
+            q = q.order('created_at', { ascending: true });
+          }
+          const { data: product, error } = await q.limit(1).maybeSingle();
+          if (!error && product?.id) {
+            productId = product.id;
+            break;
+          }
+        } catch {
+          // Optional foreign key can remain null if product lookup fails
         }
-      } catch {
-        // Optional foreign key can remain null if product lookup fails
       }
     }
 
@@ -340,11 +683,16 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    const { data: allRows } = await activeClient
+    let allQuery = activeClient
       .from('ratings')
       .select('rating')
       .order('created_at', { ascending: false })
       .limit(1000);
+    if (productId) {
+      allQuery = allQuery.eq('product_id', productId);
+    }
+
+    const { data: allRows } = await allQuery;
 
     const values = Array.isArray(allRows)
       ? allRows
@@ -361,7 +709,9 @@ export function createApiApp(): express.Express {
   // =========================================================================
   // Public Storefront: Approved Written Reviews & Submission (Pending)
   // =========================================================================
-  app.get('/api/reviews', requireVercelDeployment, async (_req: Request, res: Response) => {
+  app.get('/api/reviews', requireVercelDeployment, async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const productIdParam = String(req.query.productId || '').trim();
     const { admin, pub } = getServerSupabaseClients();
     const client = admin || pub;
     if (!client) {
@@ -370,19 +720,30 @@ export function createApiApp(): express.Express {
     }
 
     try {
-      const { data, error } = await client
+      let query = client
         .from('reviews')
         .select('id, product_id, customer_name, city, comment, status, created_at')
         .eq('status', 'approved')
         .order('created_at', { ascending: false })
         .limit(200);
 
+      if (productIdParam && UUID_REGEX.test(productIdParam)) {
+        query = query.or(`product_id.eq.${productIdParam},product_id.is.null`);
+      }
+
+      const { data, error } = await query;
+
       if (error || !Array.isArray(data)) {
         res.json({ reviews: [] });
         return;
       }
 
-      res.json({ reviews: (data as ReviewDbRow[]).map(mapReviewRow) });
+      res.json({
+        reviews: (data as ReviewDbRow[]).map((row) => ({
+          ...mapReviewRow(row),
+          productId: row.product_id || undefined,
+        })),
+      });
     } catch {
       res.json({ reviews: [] });
     }
@@ -400,7 +761,13 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    const body = req.body as { name?: string; city?: string; comment?: string };
+    const body = req.body as {
+      name?: string;
+      city?: string;
+      comment?: string;
+      productId?: string;
+      slug?: string;
+    };
     const name = String(body.name || '').trim();
     const city = String(body.city || '').trim();
     const comment = String(body.comment || '').trim();
@@ -419,22 +786,26 @@ export function createApiApp(): express.Express {
     }
 
     const clients = [admin, pub].filter((c): c is NonNullable<typeof c> => Boolean(c));
-    let productId: string | null = null;
-    for (const c of clients) {
-      try {
-        const { data: product, error } = await c
-          .from('products')
-          .select('id')
-          .eq('is_active', true)
-          .order('created_at', { ascending: true })
-          .limit(1)
-          .maybeSingle();
-        if (!error && product?.id) {
-          productId = product.id;
-          break;
+    let productId: string | null =
+      body.productId && UUID_REGEX.test(body.productId) ? body.productId : null;
+
+    if (!productId) {
+      for (const c of clients) {
+        try {
+          let q = c.from('products').select('id').eq('is_active', true);
+          if (body.slug) {
+            q = q.eq('slug', String(body.slug).trim());
+          } else {
+            q = q.order('created_at', { ascending: true });
+          }
+          const { data: product, error } = await q.limit(1).maybeSingle();
+          if (!error && product?.id) {
+            productId = product.id;
+            break;
+          }
+        } catch {
+          // Optional product reference
         }
-      } catch {
-        // Optional product reference
       }
     }
 
@@ -478,6 +849,7 @@ export function createApiApp(): express.Express {
         ? mapReviewRow(insertedRow)
         : {
             id: crypto.randomUUID(),
+            productId: productId || undefined,
             name,
             city: city || undefined,
             rating: 0,
@@ -512,6 +884,8 @@ export function createApiApp(): express.Express {
         address?: string;
       };
       items?: Array<{
+        productId?: string;
+        slug?: string;
         offerId?: string;
         quantity?: number;
       }>;
@@ -553,13 +927,18 @@ export function createApiApp(): express.Express {
       return;
     }
 
-    if (rawItems.length > 10) {
+    if (rawItems.length > 20) {
       res.status(400).json({ error: 'Too many line items in one order.' });
       return;
     }
 
     // Validate item shapes upfront
-    const cleanItems: Array<{ offerId: string; quantity: number }> = [];
+    const cleanItems: Array<{
+      productId?: string;
+      slug?: string;
+      offerId: string;
+      quantity: number;
+    }> = [];
     for (const rawItem of rawItems) {
       const offerId = String(rawItem.offerId || 'single').trim();
       if (offerId !== 'single' && offerId !== 'bundle-2') {
@@ -571,56 +950,139 @@ export function createApiApp(): express.Express {
         res.status(400).json({ error: 'Quantity must be between 1 and 20.' });
         return;
       }
-      cleanItems.push({ offerId, quantity: qty });
+      cleanItems.push({
+        productId: rawItem.productId ? String(rawItem.productId).trim() : undefined,
+        slug: rawItem.slug ? String(rawItem.slug).trim() : undefined,
+        offerId,
+        quantity: qty,
+      });
     }
 
     // Path A: Direct server insert when SUPABASE_SERVICE_ROLE_KEY is configured
     if (activeAdminClient) {
       let shouldFallbackToRpc = false;
 
-      const { data: product, error: productError } = await activeAdminClient
+      let productsRes: {
+        data: unknown;
+        error: { code?: string; message?: string } | null;
+      } = await activeAdminClient
         .from('products')
-        .select(
-          'id, slug, title, offers, price_single_pkr, price_bundle_pkr, bundle_savings_pkr, is_active'
-        )
+        .select(PRODUCT_EXTENDED_COLUMNS)
         .eq('is_active', true)
-        .order('created_at', { ascending: true })
-        .limit(1)
-        .maybeSingle();
+        .order('created_at', { ascending: true });
 
-      if (productError) {
-        if (isPermissionOrRlsError(productError)) {
-          // Table grant error on direct products query -> fall through to SECURITY DEFINER RPC
+      if (productsRes.error && isUndefinedColumnError(productsRes.error)) {
+        productsRes = await activeAdminClient
+          .from('products')
+          .select(PRODUCT_BASE_COLUMNS)
+          .eq('is_active', true)
+          .order('created_at', { ascending: true });
+      }
+
+      if (productsRes.error) {
+        if (isPermissionOrRlsError(productsRes.error)) {
           shouldFallbackToRpc = true;
         } else {
           res.status(503).json({
-            error: `Database query failed (${productError.message}). Please apply supabase/schema.sql in Supabase SQL Editor.`,
+            error: `Database query failed (${productsRes.error.message}). Please apply supabase/schema.sql in Supabase SQL Editor.`,
           });
           return;
         }
       }
 
       if (!shouldFallbackToRpc) {
-        if (!product) {
-          res.status(400).json({ error: 'This product is currently unavailable.' });
-          return;
-        }
-
-        const offers = resolveProductOffers(product as ProductDbRow);
+        const dbProducts = (productsRes.data || []) as ProductDbRow[];
+        const defaultProduct = dbProducts[0] || null;
         const rowsToInsert = [];
         let grandTotalPkr = 0;
         let totalPiecesOrdered = 0;
+        const orderedProductIds: string[] = [];
+        const orderedTitles: string[] = [];
+        const metaContents: Array<{ id: string; quantity: number; item_price: number }> = [];
 
         for (const item of cleanItems) {
+          let product: ProductDbRow | null = null;
+
+          if (item.productId && UUID_REGEX.test(item.productId)) {
+            product = dbProducts.find((p) => p.id === item.productId) || null;
+          }
+          if (!product && item.slug) {
+            product = dbProducts.find((p) => p.slug === item.slug) || null;
+          }
+          if (!product && !item.productId && !item.slug) {
+            product = defaultProduct;
+          }
+
+          // If user hasn't seeded migration 003 yet, ensure fallback catalog item exists cleanly in products
+          if (!product) {
+            const candidateSlug = item.slug || (!UUID_REGEX.test(item.productId || '') ? item.productId : '');
+            const seed = candidateSlug ? FALLBACK_BY_SLUG.get(candidateSlug) : undefined;
+            if (seed) {
+              const seedPayload = {
+                slug: seed.slug,
+                title: seed.title,
+                tagline: seed.tagline,
+                description: seed.description,
+                features: seed.features,
+                specifications: seed.specifications,
+                box_contents: seed.box_contents,
+                how_to_use: seed.how_to_use,
+                compatibility: seed.compatibility,
+                images: seed.images,
+                offers: seed.offers,
+                price_single_pkr: seed.price_single_pkr,
+                price_bundle_pkr: seed.price_bundle_pkr,
+                bundle_savings_pkr: seed.bundle_savings_pkr,
+                is_active: true,
+              };
+              const { data: insertedSeed } = await activeAdminClient
+                .from('products')
+                .upsert(seedPayload, { onConflict: 'slug' })
+                .select(PRODUCT_BASE_COLUMNS)
+                .maybeSingle();
+
+              if (insertedSeed) {
+                product = insertedSeed as ProductDbRow;
+                dbProducts.push(product);
+              }
+            }
+          }
+
+          if (!product) {
+            res.status(400).json({ error: 'Selected product is currently unavailable.' });
+            return;
+          }
+          if (product.in_stock === false) {
+            res
+              .status(400)
+              .json({ error: `${product.title} is currently out of stock.` });
+            return;
+          }
+
+          const offers = resolveProductOffers(product);
           const matchedOffer = offers.find((o) => o.id === item.offerId);
           if (!matchedOffer) {
             res.status(400).json({ error: 'Selected product offer is invalid.' });
             return;
           }
+
           const lineTotal = matchedOffer.pricePkr * item.quantity;
           const linePieces = matchedOffer.pieces * item.quantity;
           grandTotalPkr += lineTotal;
           totalPiecesOrdered += linePieces;
+
+          if (!orderedProductIds.includes(product.id)) {
+            orderedProductIds.push(product.id);
+          }
+          if (!orderedTitles.includes(product.title)) {
+            orderedTitles.push(product.title);
+          }
+          metaContents.push({
+            id: product.id,
+            quantity: linePieces,
+            item_price: Math.round(matchedOffer.pricePkr / matchedOffer.pieces),
+          });
+
           rowsToInsert.push({
             order_number: generateOrderNumber(),
             product_id: product.id,
@@ -664,10 +1126,12 @@ export function createApiApp(): express.Express {
             await sendMetaCapiPurchaseEvent({
               eventId: metaEventId,
               orderReference,
-              productId: product.id,
-              productTitle: product.title,
+              productId: orderedProductIds[0] || defaultProduct?.id || 'automatic-water-dispenser-pump',
+              productIds: orderedProductIds,
+              productTitle: orderedTitles.join(', '),
               totalPkr: grandTotalPkr,
               totalPieces: totalPiecesOrdered,
+              contents: metaContents,
               customer: { fullName, phone, city },
               req,
             });
@@ -688,32 +1152,50 @@ export function createApiApp(): express.Express {
       }
     }
 
-    // Path B: Validated SECURITY DEFINER Postgres RPC (place_cod_order)
+    // Path B: Validated SECURITY DEFINER Postgres RPC (place_cod_order_item -> fallback place_cod_order)
     const rpcClient = activePublicClient || activeAdminClient;
     const orderReferences: string[] = [];
     let grandTotalPkr = 0;
     let totalPiecesOrdered = 0;
     let placedAtIso = new Date().toISOString();
+    const rpcProductIds: string[] = [];
+    const rpcProductTitles: string[] = [];
 
     for (const item of cleanItems) {
-      const { data: rpcData, error: rpcError } = await rpcClient!.rpc(
-        'place_cod_order',
-        {
+      const targetUuid =
+        item.productId && UUID_REGEX.test(item.productId) ? item.productId : null;
+
+      let rpcRes = await rpcClient!.rpc('place_cod_order_item', {
+        p_customer_name: fullName,
+        p_customer_phone: phone,
+        p_city: city,
+        p_delivery_address: address,
+        p_product_id: targetUuid,
+        p_offer_id: item.offerId,
+        p_quantity: item.quantity,
+      });
+
+      if (
+        rpcRes.error &&
+        (rpcRes.error.code === 'PGRST202' ||
+          (rpcRes.error.message || '').includes('place_cod_order_item'))
+      ) {
+        rpcRes = await rpcClient!.rpc('place_cod_order', {
           p_customer_name: fullName,
           p_customer_phone: phone,
           p_city: city,
           p_delivery_address: address,
           p_offer_id: item.offerId,
           p_quantity: item.quantity,
-        }
-      );
+        });
+      }
 
-      if (rpcError) {
-        const msg = rpcError.message || '';
-        if (msg.includes('place_cod_order') || rpcError.code === 'PGRST202') {
+      if (rpcRes.error) {
+        const msg = rpcRes.error.message || '';
+        if (msg.includes('place_cod_order') || rpcRes.error.code === 'PGRST202') {
           res.status(503).json({
             error:
-              'Order placement setup is incomplete: either run supabase/schema.sql (place_cod_order function) in Supabase SQL Editor or check SUPABASE_SERVICE_ROLE_KEY in environment variables.',
+              'Order placement setup is incomplete: either run supabase/schema.sql in Supabase SQL Editor or check SUPABASE_SERVICE_ROLE_KEY in environment variables.',
           });
           return;
         }
@@ -723,8 +1205,10 @@ export function createApiApp(): express.Express {
         return;
       }
 
-      const record = rpcData as {
+      const record = rpcRes.data as {
         order_number?: string;
+        product_id?: string;
+        product_title?: string;
         total_pkr?: number;
         created_at?: string;
       } | null;
@@ -737,6 +1221,12 @@ export function createApiApp(): express.Express {
       orderReferences.push(record.order_number);
       grandTotalPkr += Number(record.total_pkr || 0);
       totalPiecesOrdered += (item.offerId === 'bundle-2' ? 2 : 1) * item.quantity;
+      if (record.product_id && !rpcProductIds.includes(record.product_id)) {
+        rpcProductIds.push(record.product_id);
+      }
+      if (record.product_title && !rpcProductTitles.includes(record.product_title)) {
+        rpcProductTitles.push(record.product_title);
+      }
       if (record.created_at) {
         placedAtIso = record.created_at;
       }
@@ -749,8 +1239,12 @@ export function createApiApp(): express.Express {
       await sendMetaCapiPurchaseEvent({
         eventId: metaEventId,
         orderReference,
-        productId: 'automatic-water-dispenser-pump',
-        productTitle: 'Automatic Water Dispenser Pump',
+        productId: rpcProductIds[0] || 'automatic-water-dispenser-pump',
+        productIds: rpcProductIds.length > 0 ? rpcProductIds : undefined,
+        productTitle:
+          rpcProductTitles.length > 0
+            ? rpcProductTitles.join(', ')
+            : 'Automatic Water Dispenser Pump',
         totalPkr: grandTotalPkr,
         totalPieces: totalPiecesOrdered,
         customer: { fullName, phone, city },
@@ -779,6 +1273,10 @@ export function createApiApp(): express.Express {
   // Admin API (Protected by Strict Single-Email Supabase Auth + RLS)
   // =========================================================================
   const adminRouter = express.Router();
+  adminRouter.use((_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    next();
+  });
   adminRouter.use(requireVercelDeployment);
   adminRouter.use(requireAuthorizedAdmin);
 
@@ -1277,6 +1775,226 @@ export function createApiApp(): express.Express {
     res.status(500).json({ error: lastErrorMessage });
   });
 
+  function validateAndNormalizeProductPayload(body: Record<string, unknown>) {
+    const title = String(body.title || '').trim();
+    const tagline = String(body.tagline || '').trim();
+    const description = String(body.description || '').trim();
+    const rawCategory = String(body.category || 'Daily Essentials').trim();
+    const category = (VALID_PRODUCT_CATEGORIES as readonly string[]).includes(rawCategory)
+      ? rawCategory
+      : 'Daily Essentials';
+    const priceSingle = Math.round(Number(body.price_single_pkr));
+    const priceBundle = Math.round(Number(body.price_bundle_pkr));
+    const rawCompareAt = body.compare_at_single_pkr;
+    const compareAtSingle =
+      rawCompareAt === null || rawCompareAt === undefined || rawCompareAt === ''
+        ? null
+        : Math.max(0, Math.round(Number(rawCompareAt)));
+    const isActive = body.is_active !== undefined ? Boolean(body.is_active) : true;
+    const isFeatured = Boolean(body.is_featured);
+    const isFlashDeal = Boolean(body.is_flash_deal);
+    const inStock = body.in_stock !== undefined ? Boolean(body.in_stock) : true;
+
+    const rawSlug = typeof body.slug === 'string' ? body.slug.trim() : '';
+    const normalizedSlug = rawSlug ? slugifyProductTitle(rawSlug) : undefined;
+
+    if (title.length < 2 || title.length > 160) {
+      return { error: 'Product title must be 2–160 characters.' };
+    }
+    if (tagline.length > 240) {
+      return { error: 'Tagline must be under 240 characters.' };
+    }
+    if (description.length > 4000) {
+      return { error: 'Description must be under 4000 characters.' };
+    }
+    if (!Number.isFinite(priceSingle) || priceSingle < 1) {
+      return { error: 'Single unit price must be at least Rs. 1.' };
+    }
+    if (!Number.isFinite(priceBundle) || priceBundle < 1) {
+      return { error: 'Bundle (2 units) price must be at least Rs. 1.' };
+    }
+
+    const rawImages = Array.isArray(body.images) ? body.images : [];
+    if (rawImages.length === 0 || rawImages.length > 20) {
+      return { error: 'Include between 1 and 20 product media items.' };
+    }
+
+    const cleanImages = [];
+    for (let idx = 0; idx < rawImages.length; idx++) {
+      const item = rawImages[idx] as Record<string, unknown>;
+      const src = String(item?.src || '').trim();
+      const isSafeUrl =
+        src.startsWith('/') ||
+        src.startsWith('https://') ||
+        src.startsWith('http://') ||
+        src.startsWith('art:');
+      if (!isSafeUrl) {
+        return {
+          error: 'Each media URL must start with /, https://, http://, or art:.',
+        };
+      }
+      cleanImages.push({
+        id: String(item?.id || `media-${idx + 1}`).trim() || `media-${idx + 1}`,
+        src,
+        alt: String(item?.alt || title).trim() || title,
+        caption: String(item?.caption || title).trim() || title,
+        mediaType: item?.mediaType === 'video' ? 'video' : 'image',
+      });
+    }
+
+    const rawUnit = String(body.offer_unit || body.unit_label || '').trim().toLowerCase();
+    const firstExistingOfferLabel =
+      Array.isArray(body.offers) &&
+      body.offers[0] &&
+      typeof body.offers[0] === 'object'
+        ? String((body.offers[0] as Record<string, unknown>).label || '').toLowerCase()
+        : '';
+    const unitKind =
+      rawUnit === 'pair' || (!rawUnit && firstExistingOfferLabel.includes('pair'))
+        ? 'Pair'
+        : rawUnit === 'set' || (!rawUnit && firstExistingOfferLabel.includes('set'))
+        ? 'Set'
+        : 'Piece';
+    const singleOfferLabel = `1 ${unitKind}`;
+    const bundleOfferLabel = `2 ${unitKind}s`;
+
+    const bundleSavings = Math.max(0, priceSingle * 2 - priceBundle);
+    const updatedOffers = [
+      {
+        id: 'single',
+        label: singleOfferLabel,
+        shortLabel: singleOfferLabel,
+        pieces: 1,
+        pricePkr: priceSingle,
+      },
+      {
+        id: 'bundle-2',
+        label: bundleOfferLabel,
+        shortLabel: bundleOfferLabel,
+        pieces: 2,
+        pricePkr: priceBundle,
+        ...(bundleSavings > 0 ? { savingsNote: `Save Rs. ${bundleSavings}` } : {}),
+      },
+    ];
+
+    const features = Array.isArray(body.features)
+      ? body.features.map((f) => String(f || '').trim()).filter(Boolean)
+      : undefined;
+
+    const specifications = Array.isArray(body.specifications)
+      ? body.specifications
+          .map((row) => {
+            if (!row || typeof row !== 'object') return null;
+            const r = row as Record<string, unknown>;
+            const label = String(r.label || '').trim();
+            const value = String(r.value || '').trim();
+            return label && value ? { label, value } : null;
+          })
+          .filter((x): x is { label: string; value: string } => Boolean(x))
+      : undefined;
+
+    const VALID_BOX_ICONS = new Set(['pump', 'pipe', 'cable', 'spout']);
+    const boxContents = Array.isArray(body.box_contents)
+      ? body.box_contents
+          .map((row, idx) => {
+            if (!row || typeof row !== 'object') return null;
+            const r = row as Record<string, unknown>;
+            const name = String(r.name || '').trim();
+            if (!name) return null;
+            const icon = String(r.icon || 'pump');
+            return {
+              id: String(r.id || `box-${idx + 1}`).trim() || `box-${idx + 1}`,
+              name,
+              quantityLabel: String(r.quantityLabel || '1 Piece').trim() || '1 Piece',
+              icon: VALID_BOX_ICONS.has(icon) ? icon : 'pump',
+            };
+          })
+          .filter((x): x is NonNullable<typeof x> => Boolean(x))
+      : undefined;
+
+    const VALID_STEP_ICONS = new Set(['attach', 'charge', 'press']);
+    const howToUse = Array.isArray(body.how_to_use)
+      ? body.how_to_use
+          .map((row, idx) => {
+            if (!row || typeof row !== 'object') return null;
+            const r = row as Record<string, unknown>;
+            const stepTitle = String(r.title || '').trim();
+            const stepDesc = String(r.description || '').trim();
+            if (!stepTitle && !stepDesc) return null;
+            const icon = String(r.icon || 'attach');
+            return {
+              stepNumber:
+                String(r.stepNumber || `Step ${idx + 1}`).trim() || `Step ${idx + 1}`,
+              title: stepTitle || `Step ${idx + 1}`,
+              description: stepDesc,
+              icon: VALID_STEP_ICONS.has(icon) ? icon : 'attach',
+            };
+          })
+          .filter((x): x is NonNullable<typeof x> => Boolean(x))
+      : undefined;
+
+    const compatibility =
+      body.compatibility && typeof body.compatibility === 'object'
+        ? {
+            heading: String(
+              (body.compatibility as Record<string, unknown>).heading || ''
+            ).trim(),
+            description: String(
+              (body.compatibility as Record<string, unknown>).description || ''
+            ).trim(),
+            note: String(
+              (body.compatibility as Record<string, unknown>).note || ''
+            ).trim(),
+          }
+        : undefined;
+
+    const faqItems = Array.isArray(body.faq_items)
+      ? body.faq_items
+          .map((row, idx) => {
+            if (!row || typeof row !== 'object') return null;
+            const r = row as Record<string, unknown>;
+            const question = String(r.question || '').trim();
+            const answer = String(r.answer || '').trim();
+            if (!question || !answer) return null;
+            return {
+              id: String(r.id || `faq-${idx + 1}`).trim() || `faq-${idx + 1}`,
+              question,
+              answer,
+            };
+          })
+          .filter((x): x is NonNullable<typeof x> => Boolean(x))
+      : undefined;
+
+    return {
+      data: {
+        ...(normalizedSlug ? { slug: normalizedSlug } : {}),
+        title,
+        tagline,
+        category,
+        description,
+        price_single_pkr: priceSingle,
+        price_bundle_pkr: priceBundle,
+        bundle_savings_pkr: bundleSavings,
+        compare_at_single_pkr:
+          compareAtSingle !== null && Number.isFinite(compareAtSingle)
+            ? compareAtSingle
+            : null,
+        offers: updatedOffers,
+        images: cleanImages,
+        ...(features !== undefined ? { features } : {}),
+        ...(specifications !== undefined ? { specifications } : {}),
+        ...(boxContents !== undefined ? { box_contents: boxContents } : {}),
+        ...(howToUse !== undefined ? { how_to_use: howToUse } : {}),
+        ...(compatibility !== undefined ? { compatibility } : {}),
+        ...(faqItems !== undefined ? { faq_items: faqItems } : {}),
+        is_featured: isFeatured,
+        is_flash_deal: isFlashDeal,
+        in_stock: inStock,
+        is_active: isActive,
+      },
+    };
+  }
+
   // List Products
   adminRouter.get('/products', async (req: AuthenticatedAdminRequest, res: Response) => {
     const clients = getAdminClients(req);
@@ -1291,18 +2009,27 @@ export function createApiApp(): express.Express {
 
     for (const db of clients) {
       try {
-        const { data, error } = await db
+        let queryRes: {
+          data: unknown;
+          error: { code?: string; message?: string } | null;
+        } = await db
           .from('products')
-          .select(
-            'id, slug, title, tagline, description, features, specifications, box_contents, how_to_use, compatibility, images, offers, price_single_pkr, price_bundle_pkr, bundle_savings_pkr, is_active, created_at, updated_at'
-          )
+          .select(PRODUCT_EXTENDED_COLUMNS)
           .order('created_at', { ascending: true });
 
-        if (!error) {
-          res.json({ products: data || [] });
+        if (queryRes.error && isUndefinedColumnError(queryRes.error)) {
+          queryRes = await db
+            .from('products')
+            .select(PRODUCT_BASE_COLUMNS)
+            .order('created_at', { ascending: true });
+        }
+
+        if (!queryRes.error) {
+          const products = ((queryRes.data || []) as ProductDbRow[]).map(enrichProductRow);
+          res.json({ products });
           return;
         }
-        lastErrorMessage = `Failed to load products (${error.message}).`;
+        lastErrorMessage = `Failed to load products (${queryRes.error.message}).`;
       } catch (err) {
         if (err instanceof Error && err.message) {
           lastErrorMessage = `Failed to load products (${err.message}).`;
@@ -1313,7 +2040,105 @@ export function createApiApp(): express.Express {
     res.status(500).json({ error: lastErrorMessage });
   });
 
-  // Update Product Details, Images, Pricing, and Active Status
+  // Create New Product
+  adminRouter.post('/products', async (req: AuthenticatedAdminRequest, res: Response) => {
+    const clients = getAdminClients(req);
+    if (clients.length === 0) {
+      res.status(503).json({
+        error: getMissingServerSupabaseConfigMessage() || 'Database not configured.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const parsed = validateAndNormalizeProductPayload(body);
+    if ('error' in parsed) {
+      res.status(400).json({ error: parsed.error });
+      return;
+    }
+
+    const baseSlug =
+      parsed.data.slug || slugifyProductTitle(parsed.data.title);
+    const uniqueSlug = `${baseSlug}-${crypto.randomInt(100, 999)}`;
+
+    const extendedPayload = {
+      ...parsed.data,
+      slug: baseSlug,
+      features:
+        parsed.data.features && parsed.data.features.length > 0
+          ? parsed.data.features
+          : ['Practical Everyday Essential', 'Cash on Delivery Available'],
+      specifications: parsed.data.specifications || [],
+      box_contents: parsed.data.box_contents || [],
+      how_to_use: parsed.data.how_to_use || [],
+      compatibility: parsed.data.compatibility || {},
+      faq_items: parsed.data.faq_items || [],
+    };
+
+    const baseOnlyPayload = {
+      slug: extendedPayload.slug,
+      title: parsed.data.title,
+      tagline: parsed.data.tagline,
+      description: parsed.data.description,
+      features: extendedPayload.features,
+      specifications: extendedPayload.specifications,
+      box_contents: extendedPayload.box_contents,
+      how_to_use: extendedPayload.how_to_use,
+      compatibility: extendedPayload.compatibility,
+      images: parsed.data.images,
+      offers: parsed.data.offers,
+      price_single_pkr: parsed.data.price_single_pkr,
+      price_bundle_pkr: parsed.data.price_bundle_pkr,
+      bundle_savings_pkr: parsed.data.bundle_savings_pkr,
+      is_active: parsed.data.is_active,
+    };
+
+    let lastErrorMessage = 'Failed to create product.';
+
+    for (const db of clients) {
+      try {
+        let insertRes = await db
+          .from('products')
+          .insert(extendedPayload)
+          .select(PRODUCT_EXTENDED_COLUMNS)
+          .maybeSingle();
+
+        if (insertRes.error && isUndefinedColumnError(insertRes.error)) {
+          insertRes = await db
+            .from('products')
+            .insert(baseOnlyPayload)
+            .select(PRODUCT_BASE_COLUMNS)
+            .maybeSingle();
+        }
+
+        if (insertRes.error && insertRes.error.code === '23505') {
+          insertRes = await db
+            .from('products')
+            .insert({ ...extendedPayload, slug: uniqueSlug })
+            .select(PRODUCT_EXTENDED_COLUMNS)
+            .maybeSingle();
+        }
+
+        if (!insertRes.error && insertRes.data) {
+          res.status(201).json({
+            product: enrichProductRow(insertRes.data as unknown as ProductDbRow),
+          });
+          return;
+        }
+        if (insertRes.error) {
+          lastErrorMessage = `Failed to create product (${insertRes.error.message}).`;
+        }
+      } catch (err) {
+        if (err instanceof Error && err.message) {
+          lastErrorMessage = `Failed to create product (${err.message}).`;
+        }
+      }
+    }
+
+    res.status(500).json({ error: lastErrorMessage });
+  });
+
+  // Update Product Details, Category, Merchandising Flags, Rich Sections, Images, Pricing, and Status
   adminRouter.patch(
     '/products/:id',
     async (req: AuthenticatedAdminRequest, res: Response) => {
@@ -1331,133 +2156,84 @@ export function createApiApp(): express.Express {
         return;
       }
 
-      const body = req.body as {
-        title?: string;
-        tagline?: string;
-        description?: string;
-        price_single_pkr?: number;
-        price_bundle_pkr?: number;
-        is_active?: boolean;
-        images?: Array<{
-          id?: string;
-          src?: string;
-          alt?: string;
-          caption?: string;
-          mediaType?: 'image' | 'video';
-        }>;
+      const body = (req.body || {}) as Record<string, unknown>;
+      const parsed = validateAndNormalizeProductPayload(body);
+      if ('error' in parsed) {
+        res.status(400).json({ error: parsed.error });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      const baseUpdatePayload = {
+        ...(parsed.data.slug ? { slug: parsed.data.slug } : {}),
+        title: parsed.data.title,
+        tagline: parsed.data.tagline,
+        description: parsed.data.description,
+        price_single_pkr: parsed.data.price_single_pkr,
+        price_bundle_pkr: parsed.data.price_bundle_pkr,
+        bundle_savings_pkr: parsed.data.bundle_savings_pkr,
+        offers: parsed.data.offers,
+        images: parsed.data.images,
+        ...(parsed.data.features !== undefined ? { features: parsed.data.features } : {}),
+        ...(parsed.data.specifications !== undefined
+          ? { specifications: parsed.data.specifications }
+          : {}),
+        ...(parsed.data.box_contents !== undefined
+          ? { box_contents: parsed.data.box_contents }
+          : {}),
+        ...(parsed.data.how_to_use !== undefined
+          ? { how_to_use: parsed.data.how_to_use }
+          : {}),
+        ...(parsed.data.compatibility !== undefined
+          ? { compatibility: parsed.data.compatibility }
+          : {}),
+        is_active: parsed.data.is_active,
+        updated_at: nowIso,
       };
-
-      const title = String(body.title || '').trim();
-      const tagline = String(body.tagline || '').trim();
-      const description = String(body.description || '').trim();
-      const priceSingle = Math.round(Number(body.price_single_pkr));
-      const priceBundle = Math.round(Number(body.price_bundle_pkr));
-      const isActive = Boolean(body.is_active);
-
-      if (title.length < 2 || title.length > 160) {
-        res.status(400).json({ error: 'Product title must be 2–160 characters.' });
-        return;
-      }
-      if (tagline.length > 240) {
-        res.status(400).json({ error: 'Tagline must be under 240 characters.' });
-        return;
-      }
-      if (description.length > 4000) {
-        res.status(400).json({ error: 'Description must be under 4000 characters.' });
-        return;
-      }
-      if (!Number.isFinite(priceSingle) || priceSingle < 1) {
-        res.status(400).json({ error: 'Single piece price must be at least Rs. 1.' });
-        return;
-      }
-      if (!Number.isFinite(priceBundle) || priceBundle < 1) {
-        res.status(400).json({ error: '2 pieces bundle price must be at least Rs. 1.' });
-        return;
-      }
-
-      const rawImages = Array.isArray(body.images) ? body.images : [];
-      if (rawImages.length === 0 || rawImages.length > 15) {
-        res.status(400).json({ error: 'Include between 1 and 15 product media items.' });
-        return;
-      }
-
-      const cleanImages = [];
-      for (let idx = 0; idx < rawImages.length; idx++) {
-        const item = rawImages[idx];
-        const src = String(item?.src || '').trim();
-        const isSafeUrl =
-          src.startsWith('/') ||
-          src.startsWith('https://') ||
-          src.startsWith('http://');
-        if (!isSafeUrl) {
-          res.status(400).json({
-            error: 'Each media URL must start with /, https://, or http://.',
-          });
-          return;
-        }
-        cleanImages.push({
-          id: String(item?.id || `media-${idx + 1}`).trim() || `media-${idx + 1}`,
-          src,
-          alt: String(item?.alt || title).trim() || title,
-          caption: String(item?.caption || title).trim() || title,
-          mediaType: item?.mediaType === 'video' ? 'video' : 'image',
-        });
-      }
-
-      const bundleSavings = Math.max(0, priceSingle * 2 - priceBundle);
-      const updatedOffers = [
-        {
-          id: 'single',
-          label: '1 Piece',
-          shortLabel: '1 Piece',
-          pieces: 1,
-          pricePkr: priceSingle,
-        },
-        {
-          id: 'bundle-2',
-          label: '2 Pieces',
-          shortLabel: '2 Pieces',
-          pieces: 2,
-          pricePkr: priceBundle,
-          ...(bundleSavings > 0 ? { savingsNote: `Save Rs. ${bundleSavings}` } : {}),
-        },
-      ];
 
       let lastErrorMessage = 'Failed to update product.';
 
       for (const db of clients) {
         try {
-          const { data: updated, error } = await db
+          let updateRes = await db
             .from('products')
             .update({
-              title,
-              tagline,
-              description,
-              price_single_pkr: priceSingle,
-              price_bundle_pkr: priceBundle,
-              bundle_savings_pkr: bundleSavings,
-              offers: updatedOffers,
-              images: cleanImages,
-              is_active: isActive,
-              updated_at: new Date().toISOString(),
+              ...parsed.data,
+              updated_at: nowIso,
             })
             .eq('id', id)
-            .select(
-              'id, slug, title, tagline, description, features, specifications, box_contents, how_to_use, compatibility, images, offers, price_single_pkr, price_bundle_pkr, bundle_savings_pkr, is_active, created_at, updated_at'
-            )
+            .select(PRODUCT_EXTENDED_COLUMNS)
             .maybeSingle();
 
-          if (error) {
-            lastErrorMessage = `Failed to update product (${error.message}).`;
+          if (updateRes.error && isUndefinedColumnError(updateRes.error)) {
+            updateRes = await db
+              .from('products')
+              .update(baseUpdatePayload)
+              .eq('id', id)
+              .select(PRODUCT_BASE_COLUMNS)
+              .maybeSingle();
+          }
+
+          if (updateRes.error?.code === '23505') {
+            res.status(409).json({
+              error: 'Another product already uses this URL slug. Choose a different slug.',
+            });
+            return;
+          }
+
+          if (updateRes.error) {
+            lastErrorMessage = `Failed to update product (${updateRes.error.message}).`;
             continue;
           }
 
-          if (!updated) {
+          if (!updateRes.data) {
             res.status(404).json({ error: 'Product not found.' });
             return;
           }
 
-          res.json({ product: updated });
+          res.json({
+            product: enrichProductRow(updateRes.data as unknown as ProductDbRow),
+          });
           return;
         } catch (err) {
           if (err instanceof Error && err.message) {
@@ -1469,6 +2245,342 @@ export function createApiApp(): express.Express {
       res.status(500).json({ error: lastErrorMessage });
     }
   );
+
+  // Delete or Safely Archive Product (preserves historical order foreign keys)
+  adminRouter.delete(
+    '/products/:id',
+    async (req: AuthenticatedAdminRequest, res: Response) => {
+      const clients = getAdminClients(req);
+      if (clients.length === 0) {
+        res.status(503).json({
+          error: getMissingServerSupabaseConfigMessage() || 'Database not configured.',
+        });
+        return;
+      }
+
+      const id = String(req.params.id || '').trim();
+      if (!UUID_REGEX.test(id)) {
+        res.status(400).json({ error: 'Invalid product ID.' });
+        return;
+      }
+
+      let lastErrorMessage = 'Failed to delete product.';
+
+      for (const db of clients) {
+        try {
+          const { data: deleted, error } = await db
+            .from('products')
+            .delete()
+            .eq('id', id)
+            .select('id, title')
+            .maybeSingle();
+
+          if (!error && deleted) {
+            res.json({ deleted: true, id: deleted.id });
+            return;
+          }
+
+          if (
+            error &&
+            (error.code === '23503' ||
+              (error.message || '').toLowerCase().includes('foreign key'))
+          ) {
+            // Historical orders reference this product — archive instead of breaking order history
+            const { data: archived, error: archiveErr } = await db
+              .from('products')
+              .update({
+                is_active: false,
+                updated_at: new Date().toISOString(),
+              })
+              .eq('id', id)
+              .select(PRODUCT_BASE_COLUMNS)
+              .maybeSingle();
+
+            if (!archiveErr && archived) {
+              res.json({
+                archived: true,
+                product: enrichProductRow(archived as unknown as ProductDbRow),
+              });
+              return;
+            }
+          }
+
+          if (error) {
+            lastErrorMessage = `Failed to delete product (${error.message}).`;
+            continue;
+          }
+
+          if (!deleted) {
+            res.status(404).json({ error: 'Product not found.' });
+            return;
+          }
+        } catch (err) {
+          if (err instanceof Error && err.message) {
+            lastErrorMessage = `Failed to delete product (${err.message}).`;
+          }
+        }
+      }
+
+      res.status(500).json({ error: lastErrorMessage });
+    }
+  );
+
+  // Upload Media (Photo / Video up to 2.5MB JSON payload) -> Supabase Storage ('product-media')
+  const MEDIA_BUCKET = 'product-media';
+
+  function buildMediaObjectPath(folderRaw: string, fileNameRaw: string): string {
+    const folder = folderRaw.replace(/[^a-z0-9/_-]/gi, '') || 'products';
+    const extMatch = fileNameRaw.match(/\.[a-zA-Z0-9]+$/);
+    const ext = extMatch ? extMatch[0].toLowerCase() : '.bin';
+    const base = fileNameRaw
+      .replace(/\.[a-zA-Z0-9]+$/, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48);
+    return `${folder}/${base || 'media'}-${Date.now()}-${crypto.randomInt(100, 999)}${ext}`;
+  }
+
+  async function ensureProductMediaBucket(db: NonNullable<AuthenticatedAdminRequest['adminSupabase']>) {
+    try {
+      const { data: buckets } = await db.storage.listBuckets();
+      if (!buckets?.some((b) => b.name === MEDIA_BUCKET)) {
+        await db.storage.createBucket(MEDIA_BUCKET, {
+          public: true,
+          fileSizeLimit: 26214400,
+        });
+      }
+    } catch {
+      // Bucket may already exist or require SQL migration 006 if using anon+JWT client
+    }
+  }
+
+  adminRouter.post('/upload', async (req: AuthenticatedAdminRequest, res: Response) => {
+    const clients = getAdminClients(req);
+    if (clients.length === 0) {
+      res.status(503).json({
+        error: getMissingServerSupabaseConfigMessage() || 'Storage not configured.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      fileName?: string;
+      contentType?: string;
+      folder?: string;
+      base64?: string;
+    };
+
+    const base64 = String(body.base64 || '').trim();
+    if (!base64) {
+      res.status(400).json({ error: 'Missing file payload.' });
+      return;
+    }
+
+    const buffer = Buffer.from(base64, 'base64');
+    if (buffer.length === 0 || buffer.length > 3 * 1024 * 1024) {
+      res.status(400).json({ error: 'Direct upload must be under 2.5 MB.' });
+      return;
+    }
+
+    const objectPath = buildMediaObjectPath(
+      String(body.folder || 'products'),
+      String(body.fileName || 'upload.jpg')
+    );
+    const contentType = String(body.contentType || 'application/octet-stream');
+
+    let lastErr = 'Failed to upload media file.';
+    for (const db of clients) {
+      try {
+        await ensureProductMediaBucket(db);
+        const { error: uploadErr } = await db.storage
+          .from(MEDIA_BUCKET)
+          .upload(objectPath, buffer, {
+            contentType,
+            cacheControl: '31536000',
+            upsert: true,
+          });
+        if (!uploadErr) {
+          const { data: urlData } = db.storage.from(MEDIA_BUCKET).getPublicUrl(objectPath);
+          res.status(201).json({
+            path: objectPath,
+            publicUrl: urlData.publicUrl,
+          });
+          return;
+        }
+        lastErr = uploadErr.message;
+      } catch (err) {
+        if (err instanceof Error && err.message) {
+          lastErr = err.message;
+        }
+      }
+    }
+
+    res.status(500).json({ error: lastErr });
+  });
+
+  adminRouter.post('/upload-url', async (req: AuthenticatedAdminRequest, res: Response) => {
+    const clients = getAdminClients(req);
+    if (clients.length === 0) {
+      res.status(503).json({
+        error: getMissingServerSupabaseConfigMessage() || 'Storage not configured.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      fileName?: string;
+      folder?: string;
+    };
+    const objectPath = buildMediaObjectPath(
+      String(body.folder || 'products'),
+      String(body.fileName || 'upload.mp4')
+    );
+
+    let lastErr = 'Failed to prepare upload URL.';
+    for (const db of clients) {
+      try {
+        await ensureProductMediaBucket(db);
+        const { data, error } = await db.storage
+          .from(MEDIA_BUCKET)
+          .createSignedUploadUrl(objectPath);
+        if (!error && data) {
+          const { data: urlData } = db.storage.from(MEDIA_BUCKET).getPublicUrl(objectPath);
+          res.json({
+            path: data.path,
+            token: data.token,
+            signedUrl: data.signedUrl,
+            publicUrl: urlData.publicUrl,
+          });
+          return;
+        }
+        if (error?.message) lastErr = error.message;
+      } catch (err) {
+        if (err instanceof Error && err.message) lastErr = err.message;
+      }
+    }
+
+    res.status(500).json({ error: lastErr });
+  });
+
+  // Get & Publish Live Storefront Content (Hero Slides, Banner, Categories, Assurances, FAQs)
+  adminRouter.get('/storefront-content', async (req: AuthenticatedAdminRequest, res: Response) => {
+    const clients = getAdminClients(req);
+    if (clients.length === 0) {
+      res.status(503).json({
+        error: getMissingServerSupabaseConfigMessage() || 'Database not configured.',
+      });
+      return;
+    }
+
+    for (const db of clients) {
+      try {
+        const { data, error } = await db
+          .from('storefront_settings')
+          .select('content, updated_at')
+          .eq('id', 'default')
+          .maybeSingle();
+        if (!error) {
+          res.json({
+            schemaReady: true,
+            content: sanitizeStorefrontContent(
+              data?.content,
+              data?.updated_at ? String(data.updated_at) : undefined
+            ),
+          });
+          return;
+        }
+      } catch {
+        // Check fallback
+      }
+    }
+
+    res.json({
+      schemaReady: false,
+      content: DEFAULT_SERVER_STOREFRONT_CONTENT,
+    });
+  });
+
+  adminRouter.put('/storefront-content', async (req: AuthenticatedAdminRequest, res: Response) => {
+    const clients = getAdminClients(req);
+    if (clients.length === 0) {
+      res.status(503).json({
+        error: getMissingServerSupabaseConfigMessage() || 'Database not configured.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      content?: unknown;
+      featuredIds?: string[];
+      flashDealIds?: string[];
+    };
+
+    const nowIso = new Date().toISOString();
+    const sanitized = sanitizeStorefrontContent(body.content, nowIso);
+    sanitized.updatedAt = nowIso;
+
+    let lastErr = 'Failed to publish storefront content.';
+
+    for (const db of clients) {
+      try {
+        const { data, error } = await db
+          .from('storefront_settings')
+          .upsert(
+            {
+              id: 'default',
+              content: sanitized,
+              updated_at: nowIso,
+            },
+            { onConflict: 'id' }
+          )
+          .select('content, updated_at')
+          .maybeSingle();
+
+        if (!error) {
+          if (Array.isArray(body.featuredIds) || Array.isArray(body.flashDealIds)) {
+            const { data: prodIds } = await db.from('products').select('id');
+            if (Array.isArray(prodIds)) {
+              const featuredSet = new Set(body.featuredIds || []);
+              const dealSet = new Set(body.flashDealIds || []);
+              await Promise.all(
+                prodIds.map((p) =>
+                  db
+                    .from('products')
+                    .update({
+                      ...(Array.isArray(body.featuredIds)
+                        ? { is_featured: featuredSet.has(String(p.id)) }
+                        : {}),
+                      ...(Array.isArray(body.flashDealIds)
+                        ? { is_flash_deal: dealSet.has(String(p.id)) }
+                        : {}),
+                      updated_at: nowIso,
+                    })
+                    .eq('id', p.id)
+                )
+              );
+            }
+          }
+
+          res.json({
+            published: true,
+            content: sanitizeStorefrontContent(
+              data?.content ?? sanitized,
+              data?.updated_at ? String(data.updated_at) : nowIso
+            ),
+          });
+          return;
+        }
+        lastErr = error.message;
+      } catch (err) {
+        if (err instanceof Error && err.message) {
+          lastErr = err.message;
+        }
+      }
+    }
+
+    res.status(500).json({ error: lastErr });
+  });
 
   app.use('/api/admin', adminRouter);
 

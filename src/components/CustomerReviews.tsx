@@ -74,11 +74,14 @@ export function saveStoredReviews(reviews: CustomerReviewItem[]): void {
 }
 
 interface CustomerReviewsProps {
+  productId?: string;
+  productSlug?: string;
   onSubmitRating: (rating: number) => void | Promise<void>;
 }
 
 interface ReviewDbRow {
   id: string;
+  product_id?: string | null;
   customer_name: string;
   city?: string | null;
   comment: string;
@@ -86,9 +89,12 @@ interface ReviewDbRow {
   created_at: string;
 }
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function mapSupabaseReviewRow(row: ReviewDbRow): CustomerReviewItem {
   return {
     id: row.id,
+    productId: row.product_id || undefined,
     name: row.customer_name,
     city: row.city?.trim() || undefined,
     rating: 0,
@@ -98,7 +104,13 @@ function mapSupabaseReviewRow(row: ReviewDbRow): CustomerReviewItem {
   };
 }
 
-export function CustomerReviews({ onSubmitRating }: CustomerReviewsProps) {
+export function CustomerReviews({
+  productId,
+  productSlug,
+  onSubmitRating,
+}: CustomerReviewsProps) {
+  const validUuid =
+    productId && UUID_REGEX.test(productId) ? productId : undefined;
   // Independent Star Rating State
   const [selectedRating, setSelectedRating] = useState<number>(0);
   const [hoveredStar, setHoveredStar] = useState<number>(0);
@@ -116,7 +128,11 @@ export function CustomerReviews({ onSubmitRating }: CustomerReviewsProps) {
   );
 
   const refreshApprovedReviews = useCallback(async () => {
-    const localApproved = loadStoredReviews().filter((item) => item.status === 'approved');
+    const localApproved = loadStoredReviews().filter(
+      (item) =>
+        item.status === 'approved' &&
+        (!validUuid || !item.productId || item.productId === validUuid)
+    );
 
     if (!isOrderDeploymentAllowed()) {
       setApprovedReviews(localApproved);
@@ -124,7 +140,10 @@ export function CustomerReviews({ onSubmitRating }: CustomerReviewsProps) {
     }
 
     try {
-      const res = await fetch('/api/reviews');
+      const url = validUuid
+        ? `/api/reviews?productId=${encodeURIComponent(validUuid)}`
+        : '/api/reviews';
+      const res = await fetch(url);
       const ct = res.headers.get('content-type') || '';
       if (res.ok && ct.includes('application/json')) {
         const data = (await res.json()) as { reviews?: CustomerReviewItem[] };
@@ -134,12 +153,16 @@ export function CustomerReviews({ onSubmitRating }: CustomerReviewsProps) {
         }
       }
       if (!ct.includes('application/json') && supabaseClient) {
-        const { data, error } = await supabaseClient
+        let query = supabaseClient
           .from('reviews')
-          .select('id, customer_name, city, comment, status, created_at')
+          .select('id, product_id, customer_name, city, comment, status, created_at')
           .eq('status', 'approved')
           .order('created_at', { ascending: false })
           .limit(200);
+        if (validUuid) {
+          query = query.or(`product_id.eq.${validUuid},product_id.is.null`);
+        }
+        const { data, error } = await query;
         if (!error && Array.isArray(data)) {
           setApprovedReviews((data as ReviewDbRow[]).map(mapSupabaseReviewRow));
           return;
@@ -148,12 +171,16 @@ export function CustomerReviews({ onSubmitRating }: CustomerReviewsProps) {
     } catch {
       if (supabaseClient) {
         try {
-          const { data, error } = await supabaseClient
+          let query = supabaseClient
             .from('reviews')
-            .select('id, customer_name, city, comment, status, created_at')
+            .select('id, product_id, customer_name, city, comment, status, created_at')
             .eq('status', 'approved')
             .order('created_at', { ascending: false })
             .limit(200);
+          if (validUuid) {
+            query = query.or(`product_id.eq.${validUuid},product_id.is.null`);
+          }
+          const { data, error } = await query;
           if (!error && Array.isArray(data)) {
             setApprovedReviews((data as ReviewDbRow[]).map(mapSupabaseReviewRow));
             return;
@@ -165,7 +192,14 @@ export function CustomerReviews({ onSubmitRating }: CustomerReviewsProps) {
     }
 
     setApprovedReviews(localApproved);
-  }, []);
+  }, [validUuid]);
+
+  useEffect(() => {
+    setRatingSubmittedValue(null);
+    setReviewSubmittedNotice(false);
+    setRatingError(null);
+    setReviewSubmitError(null);
+  }, [productId, productSlug]);
 
   useEffect(() => {
     void refreshApprovedReviews();
@@ -230,6 +264,7 @@ export function CustomerReviews({ onSubmitRating }: CustomerReviewsProps) {
         typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
           ? crypto.randomUUID()
           : `rev-${Date.now()}`,
+      productId: validUuid,
       name: trimmedName,
       city: trimmedCity || undefined,
       rating: 0,
@@ -245,6 +280,8 @@ export function CustomerReviews({ onSubmitRating }: CustomerReviewsProps) {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            productId: validUuid,
+            slug: productSlug,
             name: trimmedName,
             city: trimmedCity,
             comment: trimmedComment,
@@ -262,6 +299,7 @@ export function CustomerReviews({ onSubmitRating }: CustomerReviewsProps) {
           }
         } else if (supabaseClient) {
           const { error: sbErr } = await supabaseClient.from('reviews').insert({
+            product_id: validUuid || null,
             customer_name: trimmedName,
             city: trimmedCity,
             comment: trimmedComment,
@@ -275,6 +313,7 @@ export function CustomerReviews({ onSubmitRating }: CustomerReviewsProps) {
       } catch {
         if (supabaseClient) {
           const { error: sbErr } = await supabaseClient.from('reviews').insert({
+            product_id: validUuid || null,
             customer_name: trimmedName,
             city: trimmedCity,
             comment: trimmedComment,
@@ -505,7 +544,11 @@ export function CustomerReviews({ onSubmitRating }: CustomerReviewsProps) {
                     setReviewErrors((prev) => ({ ...prev, comment: undefined }));
                   }
                 }}
-                placeholder="Share how the water dispenser pump works for your bottle size and daily use..."
+                placeholder={
+                  !productSlug || productSlug === 'automatic-water-dispenser-pump'
+                    ? 'Share how the water dispenser pump works for your bottle size and daily use...'
+                    : 'Share your experience with build quality and daily use...'
+                }
                 className="w-full p-3 rounded-md border border-[#D1D5DB] text-base sm:text-sm text-[#07234B] placeholder:text-[#94A3B8] transition-colors focus:outline-none focus:border-[#07234B] focus:ring-1 focus:ring-[#07234B] resize-y"
               />
               {reviewErrors.comment && (

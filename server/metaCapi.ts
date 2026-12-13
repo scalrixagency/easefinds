@@ -199,9 +199,11 @@ export async function sendMetaCapiPurchaseEvent(params: {
   eventId: string;
   orderReference: string;
   productId: string;
+  productIds?: string[];
   productTitle: string;
   totalPkr: number;
   totalPieces: number;
+  contents?: MetaCapiContentItem[];
   customer: {
     fullName: string;
     phone: string;
@@ -212,6 +214,20 @@ export async function sendMetaCapiPurchaseEvent(params: {
   const safePieces = Math.max(1, Math.round(params.totalPieces));
   const safeTotalPkr = Math.max(0, Math.round(params.totalPkr));
   const unitPrice = Math.round(safeTotalPkr / safePieces);
+  const resolvedContentIds =
+    params.productIds && params.productIds.length > 0
+      ? params.productIds
+      : [params.productId || 'automatic-water-dispenser-pump'];
+  const resolvedContents =
+    params.contents && params.contents.length > 0
+      ? params.contents
+      : [
+          {
+            id: params.productId || 'automatic-water-dispenser-pump',
+            quantity: safePieces,
+            item_price: unitPrice,
+          },
+        ];
 
   return sendMetaCapiPayload({
     event_name: 'Purchase',
@@ -231,16 +247,10 @@ export async function sendMetaCapiPurchaseEvent(params: {
       value: safeTotalPkr,
       order_id: params.orderReference,
       content_type: 'product',
-      content_ids: [params.productId || 'automatic-water-dispenser-pump'],
-      content_name: params.productTitle || 'Automatic Water Dispenser Pump',
+      content_ids: resolvedContentIds,
+      content_name: params.productTitle || 'EaseFinds.pk Order',
       num_items: safePieces,
-      contents: [
-        {
-          id: params.productId || 'automatic-water-dispenser-pump',
-          quantity: safePieces,
-          item_price: unitPrice,
-        },
-      ],
+      contents: resolvedContents,
     },
   });
 }

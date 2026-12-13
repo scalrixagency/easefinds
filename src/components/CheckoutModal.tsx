@@ -1,6 +1,11 @@
-import { CheckCircle2, Loader2, MessageCircle, PackageOpen, Truck, X } from 'lucide-react';
+import { Check, CheckCircle2, Copy, Loader2, MessageCircle, PackageOpen, Truck, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { buildWhatsAppOrderUrl, formatPkr } from '../data/product';
+import {
+  buildWhatsAppOrderConfirmationMessage,
+  buildWhatsAppOrderConfirmationUrl,
+  buildWhatsAppOrderUrl,
+  formatPkr,
+} from '../data/product';
 import {
   BLOCKED_DEPLOYMENT_MESSAGE,
   isOrderDeploymentAllowed,
@@ -41,6 +46,8 @@ export function CheckoutModal({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [confirmation, setConfirmation] = useState<OrderConfirmation | null>(null);
+  const [confirmedItems, setConfirmedItems] = useState<CartItem[]>([]);
+  const [copiedConfirmation, setCopiedConfirmation] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -54,6 +61,8 @@ export function CheckoutModal({
   useEffect(() => {
     if (isOpen) {
       setConfirmation(null);
+      setConfirmedItems([]);
+      setCopiedConfirmation(false);
       setErrors({});
       setSubmitError(null);
     }
@@ -91,35 +100,39 @@ export function CheckoutModal({
       return;
     }
 
-    const totalPieces = items.reduce((sum, item) => sum + item.quantity, 0);
     const apiItems: CartItem[] = [];
-    const bundles = Math.floor(totalPieces / 2);
-    const singles = totalPieces % 2;
+    for (const item of items) {
+      const qty = Math.max(1, Math.round(item.quantity));
+      const bundles = Math.floor(qty / 2);
+      const singles = qty % 2;
 
-    if (bundles > 0) {
-      apiItems.push({
-        ...items[0],
-        offerId: 'bundle-2',
-        offerLabel: '2 Pieces',
-        quantity: bundles,
-      });
-    }
-    if (singles > 0) {
-      apiItems.push({
-        ...items[0],
-        offerId: 'single',
-        offerLabel: '1 Piece',
-        quantity: singles,
-      });
+      if (bundles > 0) {
+        apiItems.push({
+          ...item,
+          offerId: 'bundle-2',
+          offerLabel: '2 Pieces',
+          quantity: bundles,
+        });
+      }
+      if (singles > 0) {
+        apiItems.push({
+          ...item,
+          offerId: 'single',
+          offerLabel: '1 Piece',
+          quantity: singles,
+        });
+      }
     }
 
     setIsSubmitting(true);
+    const itemsSnapshot = items.map((item) => ({ ...item }));
     try {
       const result = await submitOrder(formData, apiItems.length > 0 ? apiItems : items);
       const confirmedOrder: OrderConfirmation = {
         ...result,
         totalPkr: totalPkr > 0 ? totalPkr : result.totalPkr,
       };
+      setConfirmedItems(itemsSnapshot);
       setConfirmation(confirmedOrder);
       onOrderSuccess(confirmedOrder);
       setFormData(INITIAL_FORM);
@@ -174,7 +187,7 @@ export function CheckoutModal({
 
         {/* Body */}
         {confirmation ? (
-          <div className="p-6 sm:p-8 space-y-6">
+          <div className="p-5 sm:p-7 space-y-5 max-h-[84vh] overflow-y-auto">
             <div className="flex items-start gap-3">
               <CheckCircle2
                 className="w-6 h-6 text-[#008B8B] shrink-0 mt-0.5"
@@ -194,7 +207,7 @@ export function CheckoutModal({
               </div>
             </div>
 
-            <div className="rounded-md border border-[#E5E7EB] bg-[#F8FAFC] p-4 space-y-3 text-sm">
+            <div className="rounded-md border border-[#E5E7EB] bg-[#F8FAFC] p-4 space-y-2.5 text-sm">
               <div className="flex items-center justify-between">
                 <span className="text-[#64748B]">Order ID</span>
                 <span className="font-semibold text-[#07234B] tabular-nums">
@@ -202,8 +215,8 @@ export function CheckoutModal({
                 </span>
               </div>
               <div className="flex items-center justify-between">
-                <span className="text-[#64748B]">Payment Method</span>
-                <span className="font-medium text-[#07234B]">Cash on Delivery</span>
+                <span className="text-[#64748B]">Status</span>
+                <span className="font-semibold text-[#008B8B]">Confirmed · Cash on Delivery</span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-[#64748B]">Delivery Fee</span>
@@ -225,6 +238,74 @@ export function CheckoutModal({
               </p>
               <p>Contact: {confirmation.customer?.phone || ''}</p>
             </div>
+
+            {/* WhatsApp Order Confirmation Message Flow (+92 312 3009968) */}
+            {(() => {
+              const displayItems = confirmedItems.length > 0 ? confirmedItems : items;
+              const orderTotal = confirmation.totalPkr ?? totalPkr;
+              const confirmationMessage = buildWhatsAppOrderConfirmationMessage({
+                orderReference: confirmation.orderReference,
+                items: displayItems,
+                totalPkr: orderTotal,
+                customer: confirmation.customer,
+              });
+              const confirmationWaUrl = buildWhatsAppOrderConfirmationUrl({
+                orderReference: confirmation.orderReference,
+                items: displayItems,
+                totalPkr: orderTotal,
+                customer: confirmation.customer,
+              });
+
+              const handleCopyConfirmation = () => {
+                if (typeof navigator !== 'undefined' && navigator.clipboard) {
+                  void navigator.clipboard.writeText(confirmationMessage);
+                  setCopiedConfirmation(true);
+                  window.setTimeout(() => setCopiedConfirmation(false), 1800);
+                }
+              };
+
+              return (
+                <div className="rounded-md border border-[#16A34A]/30 bg-[#F0FDF4] p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#166534]">
+                      WhatsApp Order Confirmation (0312 3009968)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCopyConfirmation}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#166534] hover:underline cursor-pointer"
+                    >
+                      {copiedConfirmation ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Copy Details</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  <p className="text-xs text-[#15803D] leading-relaxed">
+                    Open WhatsApp to receive &amp; confirm your dispatch details directly with
+                    EaseFinds.pk (+92 312 3009968).
+                  </p>
+
+                  <a
+                    href={confirmationWaUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full min-h-[44px] px-4 rounded-md bg-[#16A34A] hover:bg-[#15803D] text-white text-sm font-semibold transition-colors inline-flex items-center justify-center gap-2"
+                  >
+                    <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>Send Confirmation on WhatsApp</span>
+                  </a>
+                </div>
+              );
+            })()}
 
             <button
               type="button"

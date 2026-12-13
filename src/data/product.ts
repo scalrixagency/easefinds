@@ -286,3 +286,88 @@ export function buildWhatsAppOrderUrl(
 
   return `${STORE_CONTACT.whatsappUrl}?text=${encodeURIComponent(lines.join('\n'))}`;
 }
+
+export const STOREFRONT_FAQS: ProductFaqItem[] = [
+  {
+    id: 'store-cod',
+    question: 'Is Cash on Delivery available across Pakistan?',
+    answer:
+      'Yes. You can order online with Cash on Delivery and pay comfortably in cash when your parcel arrives at your doorstep across serviceable cities in Pakistan.',
+  },
+  {
+    id: 'store-allow-open',
+    question: 'Can I open and inspect my parcel before paying the rider?',
+    answer:
+      'Yes. Every EaseFinds.pk order includes an Allow to Open check so you can inspect your parcel contents and condition before making payment.',
+  },
+  {
+    id: 'store-delivery-time',
+    question: 'How much are the delivery charges and how long does shipping take?',
+    answer:
+      'Free Delivery applies on all storefront orders across serviceable locations. Most orders are confirmed promptly and delivered within 2 to 4 working days depending on your city.',
+  },
+  {
+    id: 'store-bundles-returns',
+    question: 'How do 2+ piece bundle discounts and returns work?',
+    answer:
+      'Ordering 2 or more pieces of any product automatically unlocks our discounted per-piece bundle rate at checkout. If anything arrives damaged or defective, reach out on WhatsApp (+92 312 3009968) within 7 days with your Order ID for a fast replacement or refund.',
+  },
+];
+
+export function buildWhatsAppOrderConfirmationMessage(params: {
+  orderReference: string;
+  items: Pick<CartItem, 'title' | 'offerLabel' | 'unitPricePkr' | 'quantity'>[];
+  totalPkr: number;
+  customer?: Partial<CheckoutFormData>;
+}): string {
+  const safeItems = params.items.length > 0 ? params.items : [];
+  const lines: string[] = [
+    '*EaseFinds.pk — Order Confirmation*',
+    `Order ID: ${params.orderReference}`,
+    'Status: Confirmed (Cash on Delivery)',
+    '',
+    '*Items Ordered:*',
+  ];
+
+  safeItems.forEach((item, idx) => {
+    const lineTotal = item.unitPricePkr * item.quantity;
+    const prefix = safeItems.length > 1 ? `${idx + 1}. ` : '• ';
+    lines.push(
+      `${prefix}${item.title} (${item.offerLabel} x ${item.quantity}) — ${formatPkr(lineTotal)}`
+    );
+  });
+
+  lines.push('');
+  lines.push(`*Total Payable on Delivery:* ${formatPkr(params.totalPkr)} (Free Delivery)`);
+
+  if (
+    params.customer?.fullName ||
+    params.customer?.phone ||
+    params.customer?.city ||
+    params.customer?.address
+  ) {
+    lines.push('', '*Delivery Details:*');
+    if (params.customer.fullName) lines.push(`Name: ${params.customer.fullName}`);
+    if (params.customer.phone) lines.push(`Phone: ${params.customer.phone}`);
+    if (params.customer.city) lines.push(`City: ${params.customer.city}`);
+    if (params.customer.address) lines.push(`Address: ${params.customer.address}`);
+  }
+
+  lines.push(
+    '',
+    'Parcel Policy: Allow to Open before paying.',
+    `EaseFinds.pk Support: ${STORE_CONTACT.whatsappNumberDisplay}`
+  );
+
+  return lines.join('\n');
+}
+
+export function buildWhatsAppOrderConfirmationUrl(params: {
+  orderReference: string;
+  items: Pick<CartItem, 'title' | 'offerLabel' | 'unitPricePkr' | 'quantity'>[];
+  totalPkr: number;
+  customer?: Partial<CheckoutFormData>;
+}): string {
+  const message = buildWhatsAppOrderConfirmationMessage(params);
+  return `${STORE_CONTACT.whatsappUrl}?text=${encodeURIComponent(message)}`;
+}

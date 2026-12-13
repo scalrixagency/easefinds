@@ -29,9 +29,35 @@
   }
 }
 
+@keyframes reviews-marquee {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.animate-reviews-marquee {
+  display: flex;
+  width: max-content;
+  animation: reviews-marquee 38s linear infinite;
+}
+
+.reviews-marquee-wrapper:hover .animate-reviews-marquee,
+.reviews-marquee-wrapper:focus-within .animate-reviews-marquee {
+  animation-play-state: paused;
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
+  }
+  .animate-reviews-marquee {
+    animation: none;
+    width: auto;
+    flex-wrap: nowrap;
+    overflow-x: auto;
   }
   *,
   *::before,
