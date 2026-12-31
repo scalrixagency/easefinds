@@ -25,6 +25,7 @@ interface ProductPurchasePanelProps {
   effectiveItems: CartItem[];
   effectiveLineTotal: number;
   effectiveSavingsPkr: number;
+  compareAtSinglePkr?: number | null;
   averageRating: number;
   hasRatings: boolean;
   justAdded: boolean;
@@ -47,6 +48,7 @@ export function ProductPurchasePanel({
   effectiveItems,
   effectiveLineTotal,
   effectiveSavingsPkr,
+  compareAtSinglePkr,
   averageRating,
   hasRatings,
   justAdded,
@@ -65,6 +67,16 @@ export function ProductPurchasePanel({
   const isPairUnit = Boolean(singleOffer?.label.toLowerCase().includes('pair'));
   const totalPieces = pieceQuantity;
   const unbundledTotal = singleOffer ? singleOffer.pricePkr * totalPieces : effectiveLineTotal;
+  const hasValidCompareAt =
+    typeof compareAtSinglePkr === 'number' &&
+    Number.isFinite(compareAtSinglePkr) &&
+    compareAtSinglePkr > 0 &&
+    compareAtSinglePkr * totalPieces > effectiveLineTotal;
+  const strikeThroughTotal = hasValidCompareAt
+    ? compareAtSinglePkr * totalPieces
+    : effectiveSavingsPkr > 0 && unbundledTotal > effectiveLineTotal
+    ? unbundledTotal
+    : null;
   const highlightsToRender =
     keyHighlights && keyHighlights.length > 0
       ? keyHighlights.slice(0, 3)
@@ -154,9 +166,9 @@ export function ProductPurchasePanel({
         <span className="text-[24px] md:text-[30px] font-semibold text-[#07234B] tabular-nums tracking-tight">
           {formatPkr(effectiveLineTotal)}
         </span>
-        {effectiveSavingsPkr > 0 && unbundledTotal > effectiveLineTotal && (
-          <span className="text-sm text-[#94A3B8] line-through tabular-nums">
-            {formatPkr(unbundledTotal)}
+        {strikeThroughTotal !== null && (
+          <span className="text-sm md:text-base text-[#94A3B8] line-through tabular-nums">
+            {formatPkr(strikeThroughTotal)}
           </span>
         )}
         {effectiveSavingsPkr > 0 && (

@@ -234,6 +234,7 @@ export function ProductDetailPage() {
                 effectiveItems={effectiveItems}
                 effectiveLineTotal={effectiveLineTotal}
                 effectiveSavingsPkr={effectiveSavingsPkr}
+                compareAtSinglePkr={activeProduct.compare_at_single_pkr}
                 averageRating={ratingSummary.average}
                 hasRatings={ratingSummary.count > 0}
                 justAdded={justAdded}
@@ -313,9 +314,19 @@ export function ProductDetailPage() {
               })()}{' '}
               · Free COD
             </span>
-            <span className="block text-sm font-bold text-[#07234B] tabular-nums">
-              {formatPkr(effectiveLineTotal)}
-            </span>
+            <div className="flex items-baseline gap-1.5 min-w-0">
+              <span className="text-sm font-bold text-[#07234B] tabular-nums">
+                {formatPkr(effectiveLineTotal)}
+              </span>
+              {typeof activeProduct.compare_at_single_pkr === 'number' &&
+                Number.isFinite(activeProduct.compare_at_single_pkr) &&
+                activeProduct.compare_at_single_pkr > 0 &&
+                activeProduct.compare_at_single_pkr * pieceQuantity > effectiveLineTotal && (
+                  <span className="text-[11px] text-[#94A3B8] line-through tabular-nums">
+                    {formatPkr(activeProduct.compare_at_single_pkr * pieceQuantity)}
+                  </span>
+                )}
+            </div>
           </div>
 
           <button

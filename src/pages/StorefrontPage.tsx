@@ -6,6 +6,7 @@ import {
   PackageOpen,
   SearchX,
   ShieldCheck,
+  Sparkles,
   Truck,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
@@ -272,56 +273,51 @@ export function StorefrontPage() {
               ))}
             </div>
 
-            {/* 3-Column Promotional Category Cards (Besa layout pattern) */}
-            <div className="mt-4 sm:mt-5 grid grid-cols-1 md:grid-cols-3 gap-4">
-              {categoryList.map((cat) => {
-                const count = products.filter(
-                  (p) => (p.category || 'Daily Essentials') === cat.id
-                ).length;
-                const leadProduct = products.find(
-                  (p) => (p.category || 'Daily Essentials') === cat.id
-                );
-                const countLabel =
-                  count === 0 ? 'New Finds Soon' : count === 1 ? '1 Item' : `${count} Items`;
+            {/* New Year Sale Promotional Banner */}
+            <div className="mt-4 sm:mt-5 relative overflow-hidden rounded-xl border border-[#0B356E] bg-gradient-to-r from-[#07234B] via-[#0B3166] to-[#006D6D] text-white shadow-sm">
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -right-12 -top-12 h-44 w-44 rounded-full bg-[#F47D15]/20 blur-2xl"
+              />
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute left-1/3 -bottom-14 h-36 w-56 rounded-full bg-[#00A8A8]/20 blur-2xl"
+              />
 
-                return (
+              <div className="relative flex flex-col sm:flex-row sm:items-center justify-between gap-4 px-5 py-5 sm:px-8 sm:py-6">
+                <div className="min-w-0 space-y-1.5">
+                  <div className="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-semibold uppercase tracking-[0.08em] text-[#FDBA74]">
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Limited Time Offer</span>
+                  </div>
+                  <h2 className="text-xl sm:text-2xl lg:text-[28px] font-bold tracking-tight leading-tight text-white">
+                    New Year Sale Is Live
+                  </h2>
+                  <p className="text-xs sm:text-sm text-white/85 max-w-xl leading-relaxed">
+                    Apni favorite finds par payein up to 30% off — Cash on Delivery across Pakistan.
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-3 sm:gap-4 shrink-0">
+                  <div className="hidden md:flex flex-col items-center justify-center rounded-lg border border-white/20 bg-white/10 px-4 py-2 text-center leading-none backdrop-blur-xs">
+                    <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[#99F6E4]">
+                      Up To
+                    </span>
+                    <span className="mt-0.5 text-2xl font-extrabold text-[#FDBA74] tabular-nums">
+                      30% OFF
+                    </span>
+                  </div>
+
                   <button
-                    key={cat.id}
                     type="button"
-                    onClick={() => handlePromoSelect(cat.id)}
-                    className="group text-left rounded-lg border border-[#E5E7EB] bg-[#F8FAFC] hover:bg-white hover:border-[#008B8B] p-4 sm:p-5 transition-all flex items-center justify-between gap-4 cursor-pointer"
+                    onClick={() => handlePromoSelect('deals')}
+                    className="h-10 sm:h-11 px-5 sm:px-6 rounded-md bg-[#F47D15] hover:bg-[#DC6C0B] active:scale-[0.985] text-white text-xs sm:text-sm font-semibold transition-all inline-flex items-center justify-center gap-2 shadow-sm cursor-pointer whitespace-nowrap"
                   >
-                    <div className="min-w-0 flex-1 space-y-1.5">
-                      <span
-                        className="inline-block text-[11px] font-semibold uppercase tracking-[0.06em]"
-                        style={{ color: cat.accentColor }}
-                      >
-                        {cat.promoTag} · {countLabel}
-                      </span>
-                      <h2 className="text-base sm:text-lg font-bold text-[#07234B] leading-snug">
-                        {cat.label}
-                      </h2>
-                      <p className="text-xs text-[#64748B] line-clamp-2">{cat.subtitle}</p>
-                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#07234B] group-hover:text-[#008B8B] pt-1">
-                        <span>Shop Category</span>
-                        <ArrowRight className="w-3.5 h-3.5 transition-transform group-hover:translate-x-0.5" />
-                      </span>
-                    </div>
-
-                    <div className="w-20 h-20 rounded-md bg-white border border-[#E5E7EB] p-1.5 shrink-0 overflow-hidden flex items-center justify-center">
-                      <ProductMediaImage
-                        src={
-                          leadProduct?.images[0]?.src ||
-                          (cat.id === 'Health & Wellness' ? 'art:knee' : `art:${cat.id}`)
-                        }
-                        alt={cat.label}
-                        slug={leadProduct?.slug || (cat.id === 'Health & Wellness' ? 'knee' : cat.id)}
-                        className="w-full h-full object-contain"
-                      />
-                    </div>
+                    <span>Shop Sale Now</span>
+                    <ArrowRight className="w-4 h-4" aria-hidden="true" />
                   </button>
-                );
-              })}
+                </div>
+              </div>
             </div>
           </div>
         </section>
