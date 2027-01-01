@@ -18,6 +18,11 @@ import { Footer } from '../components/Footer';
 import { Header } from '../components/Header';
 import { HomeReviewsMarquee } from '../components/HomeReviewsMarquee';
 import { InfoModal } from '../components/InfoModal';
+import {
+  CategoryIcon,
+  MultiCategoryMark,
+  MultiCategoryShowcase,
+} from '../components/MultiCategoryMark';
 import { ProductCard } from '../components/ProductCard';
 import { ProductMediaImage } from '../components/ProductMediaImage';
 import { WhatsAppFloatingWidget } from '../components/WhatsAppFloatingWidget';
@@ -58,55 +63,51 @@ export function StorefrontPage() {
 
   const spotlightProducts = useMemo(() => {
     if (!spotlightConfig.enabled) return [];
-    if (spotlightConfig.productIds && spotlightConfig.productIds.length > 0) {
-      return spotlightConfig.productIds
-        .map((id) => products.find((p) => p.id === id || p.slug === id))
-        .filter((p): p is (typeof products)[number] => Boolean(p));
+    if (!spotlightConfig.productIds || spotlightConfig.productIds.length === 0) {
+      return [];
     }
-    return products.filter((p) => p.is_flash_deal || p.is_featured).slice(0, 4);
+    return spotlightConfig.productIds
+      .map((id) => products.find((p) => p.id === id || p.slug === id))
+      .filter((p): p is (typeof products)[number] => Boolean(p));
   }, [products, spotlightConfig]);
 
-  const activeExtraSpotlights = useMemo(() => {
-    const slots = spotlightConfig.extraSlots || [];
-    return slots
-      .filter((slot) => slot.enabled && Array.isArray(slot.productIds) && slot.productIds.length > 0)
-      .map((slot) => ({
-        ...slot,
-        resolvedProducts: slot.productIds
-          .map((id) => products.find((p) => p.id === id || p.slug === id))
-          .filter((p): p is (typeof products)[number] => Boolean(p)),
-      }))
-      .filter((slot) => slot.resolvedProducts.length > 0);
-  }, [products, spotlightConfig.extraSlots]);
-
   const heroSlides = useMemo(() => {
-    const hasNewYearOrSpotlightSlide = rawHeroSlides.some(
+    const cleaned = rawHeroSlides.filter(
       (s) =>
-        s.targetCategory === 'spotlight' ||
-        s.id === 'hero-new-year-sale' ||
-        /new\s*year/i.test(s.title)
+        s.id !== 'hero-water-pump' &&
+        s.targetSlug !== 'automatic-water-dispenser-pump' &&
+        !/water\s*dispenser\s*pump/i.test(s.title)
     );
-    if (hasNewYearOrSpotlightSlide || rawHeroSlides.length === 0) {
-      return rawHeroSlides;
-    }
-    const promoImage =
-      spotlightProducts[0]?.images?.[0]?.src ||
-      products[0]?.images?.[0]?.src ||
-      '/assets/aistudio/1_cf8410bc.jpg';
-    const newYearSlide: StorefrontHeroSlide = {
+
+    const newYearPromoSlide: StorefrontHeroSlide = {
       id: 'hero-new-year-sale',
-      eyebrow: 'Limited Time · New Year Sale',
+      eyebrow: 'Limited Time · All 3 Categories',
       title: 'New Year Sale — Up to 30% Off',
       subtitle:
-        'Apni favorite everyday finds par payein up to 30% off — Cash on Delivery & Allow to Open across Pakistan.',
+        'Apni favorite everyday finds par payein up to 30% off across Daily Essentials, Tech & Gadgets, and Health & Wellness.',
       ctaLabel: 'Shop New Year Sale',
       badgeText: 'Up to 30% Off',
       targetCategory: 'spotlight',
-      imageSrc: promoImage,
+      imageSrc: '/assets/aistudio/Everyday_Kitchen_Finds_Banner_9db53114.png',
       themeBg: 'from-[#07234B] via-[#0B3166] to-[#006D6D]',
     };
-    return [rawHeroSlides[0], newYearSlide, ...rawHeroSlides.slice(1)];
-  }, [rawHeroSlides, spotlightProducts, products]);
+
+    if (cleaned.length === 0) {
+      return [newYearPromoSlide];
+    }
+
+    const firstSlide = cleaned[0];
+    const remainingWithoutNewYear = cleaned
+      .slice(1)
+      .filter(
+        (s) =>
+          s.id !== 'hero-new-year-sale' &&
+          s.targetCategory !== 'spotlight' &&
+          !/new\s*year/i.test(s.title)
+      );
+
+    return [firstSlide, newYearPromoSlide, ...remainingWithoutNewYear];
+  }, [rawHeroSlides]);
 
   const [activeSlideIdx, setActiveSlideIdx] = useState(0);
   const [spotlightHighlighted, setSpotlightHighlighted] = useState(false);
@@ -147,9 +148,7 @@ export function StorefrontPage() {
   const filteredCatalog = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return products.filter((p) => {
-      if (selectedCategory === 'deals') {
-        if (!p.is_flash_deal && (p.bundle_savings_pkr || 0) <= 0) return false;
-      } else if (selectedCategory !== 'all') {
+      if (selectedCategory !== 'all' && selectedCategory !== 'deals') {
         if ((p.category || 'Daily Essentials') !== selectedCategory) return false;
       }
       if (q) {
@@ -166,32 +165,28 @@ export function StorefrontPage() {
     searchQuery.trim() === '' &&
     spotlightProducts.length > 0;
 
-  const showExtraSpotlights =
-    selectedCategory === 'all' &&
-    searchQuery.trim() === '' &&
-    activeExtraSpotlights.length > 0;
-
   const filterTabs: Array<{ id: CategorySelection; label: string }> = [
     { id: 'all', label: 'All Products' },
     ...categoryList.map((cat) => ({
       id: cat.id as CategorySelection,
       label: cat.label,
     })),
-    { id: 'deals', label: 'Flash Deals' },
   ];
 
   const handlePromoSelect = (cat: CategorySelection) => {
-    setSelectedCategory(cat);
-    document.getElementById('catalog-section')?.scrollIntoView({ behavior: 'smooth' });
+    setSelectedCategory(cat === 'deals' ? 'all' : cat);
+    const target =
+      document.getElementById('explore-products') ||
+      document.getElementById('catalog-section');
+    target?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
   const handleScrollToSpotlight = () => {
     const hasSpotlightTarget =
-      (spotlightConfig.enabled && spotlightProducts.length > 0) ||
-      activeExtraSpotlights.length > 0;
+      spotlightConfig.enabled && spotlightProducts.length > 0;
 
     if (!hasSpotlightTarget) {
-      handlePromoSelect('deals');
+      handlePromoSelect('all');
       return;
     }
 
@@ -203,9 +198,7 @@ export function StorefrontPage() {
 
     window.setTimeout(
       () => {
-        const el =
-          document.getElementById('spotlight-section') ||
-          document.getElementById(`spotlight-extra-${activeExtraSpotlights[0]?.id || ''}`);
+        const el = document.getElementById('spotlight-section');
         if (el) {
           el.scrollIntoView({ behavior: 'smooth', block: 'start' });
           el.focus({ preventScroll: true });
@@ -216,6 +209,8 @@ export function StorefrontPage() {
           spotlightHighlightTimerRef.current = window.setTimeout(() => {
             setSpotlightHighlighted(false);
           }, 1800);
+        } else {
+          handlePromoSelect('all');
         }
       },
       needsReset ? 80 : 10
@@ -357,16 +352,20 @@ export function StorefrontPage() {
                     </div>
                   </div>
 
-                  {/* Right Product Showcase Frame */}
+                  {/* Right Visual: Clean Vector 3-Category Emblem Showcase for New Year Sale Promo Slide */}
                   <div className="lg:col-span-5 flex items-center justify-center">
-                    <div className="w-full max-w-[320px] sm:max-w-[360px] aspect-[4/3] rounded-lg bg-white/95 p-3 shadow-lg overflow-hidden flex items-center justify-center">
-                      <ProductMediaImage
-                        src={activeSlide.imageSrc}
-                        alt={activeSlide.title}
-                        slug={activeSlide.targetSlug || 'featured'}
-                        className="w-full h-full object-contain"
-                      />
-                    </div>
+                    {isActiveSlideSpotlight && !activeSlide.targetSlug ? (
+                      <MultiCategoryShowcase />
+                    ) : (
+                      <div className="w-full max-w-[320px] sm:max-w-[360px] aspect-[4/3] rounded-lg bg-white/95 p-3 shadow-lg overflow-hidden flex items-center justify-center">
+                        <ProductMediaImage
+                          src={activeSlide.imageSrc}
+                          alt={activeSlide.title}
+                          slug={activeSlide.targetSlug || 'featured'}
+                          className="w-full h-full object-contain"
+                        />
+                      </div>
+                    )}
                   </div>
                 </div>
               )}
@@ -439,17 +438,31 @@ export function StorefrontPage() {
               />
 
               <div className="relative flex flex-col sm:flex-row sm:items-center justify-between gap-4 px-5 py-5 sm:px-8 sm:py-6">
-                <div className="min-w-0 space-y-1.5">
-                  <div className="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-semibold uppercase tracking-[0.08em] text-[#FDBA74]">
-                    <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                    <span>Limited Time Offer</span>
+                <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+                  <MultiCategoryMark
+                    variant="emblem"
+                    tone="dark"
+                    size="md"
+                    className="hidden sm:block"
+                  />
+                  <div className="min-w-0 space-y-1.5">
+                    <div className="inline-flex flex-wrap items-center gap-2 text-[11px] sm:text-xs font-semibold uppercase tracking-[0.08em] text-[#FDBA74]">
+                      <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>Limited Time Offer</span>
+                      <MultiCategoryMark
+                        variant="stacked"
+                        tone="dark"
+                        size="xs"
+                        className="sm:hidden"
+                      />
+                    </div>
+                    <h2 className="text-xl sm:text-2xl lg:text-[28px] font-bold tracking-tight leading-tight text-white">
+                      New Year Sale Is Live
+                    </h2>
+                    <p className="text-xs sm:text-sm text-white/85 max-w-xl leading-relaxed">
+                      Apni favorite finds par payein up to 30% off — Cash on Delivery across Pakistan.
+                    </p>
                   </div>
-                  <h2 className="text-xl sm:text-2xl lg:text-[28px] font-bold tracking-tight leading-tight text-white">
-                    New Year Sale Is Live
-                  </h2>
-                  <p className="text-xs sm:text-sm text-white/85 max-w-xl leading-relaxed">
-                    Apni favorite finds par payein up to 30% off — Cash on Delivery across Pakistan.
-                  </p>
                 </div>
 
                 <div className="flex items-center gap-3 sm:gap-4 shrink-0">
@@ -495,27 +508,35 @@ export function StorefrontPage() {
               }`}
             >
               <div className="flex flex-wrap items-end justify-between gap-3 pb-4 border-b border-[#E5E7EB]">
-                <div className="min-w-0">
-                  {spotlightConfig.badge && (
-                    <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.06em] text-[#F47D15]">
-                      <Flame className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                      <span>{spotlightConfig.badge}</span>
-                    </div>
-                  )}
-                  <h2 className="mt-1 text-xl sm:text-2xl font-bold text-[#07234B] tracking-tight">
-                    {spotlightConfig.heading}
-                  </h2>
-                  {spotlightConfig.subtitle && (
-                    <p className="mt-0.5 text-xs sm:text-sm text-[#64748B]">
-                      {spotlightConfig.subtitle}
-                    </p>
-                  )}
+                <div className="min-w-0 flex items-start gap-3">
+                  <MultiCategoryMark
+                    variant="emblem"
+                    tone="light"
+                    size="md"
+                    className="mt-0.5 hidden sm:block"
+                  />
+                  <div className="min-w-0">
+                    {spotlightConfig.badge && (
+                      <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.06em] text-[#F47D15]">
+                        <Flame className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>{spotlightConfig.badge}</span>
+                      </div>
+                    )}
+                    <h2 className="mt-1 text-xl sm:text-2xl font-bold text-[#07234B] tracking-tight">
+                      {spotlightConfig.heading}
+                    </h2>
+                    {spotlightConfig.subtitle && (
+                      <p className="mt-0.5 text-xs sm:text-sm text-[#64748B]">
+                        {spotlightConfig.subtitle}
+                      </p>
+                    )}
+                  </div>
                 </div>
 
                 {spotlightConfig.ctaLabel && (
                   <button
                     type="button"
-                    onClick={() => handlePromoSelect('deals')}
+                    onClick={() => handlePromoSelect('all')}
                     className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#008B8B] hover:text-[#07234B] transition-colors cursor-pointer shrink-0"
                   >
                     <span>{spotlightConfig.ctaLabel}</span>
@@ -533,92 +554,84 @@ export function StorefrontPage() {
           </section>
         )}
 
-        {/* Optional Extra Spotlight Slots (only rendered if admin added & enabled more slots) */}
-        {showExtraSpotlights &&
-          activeExtraSpotlights.map((slot) => (
-            <section
-              key={slot.id}
-              id={`spotlight-extra-${slot.id}`}
-              tabIndex={-1}
-              aria-label={slot.heading}
-              className="scroll-mt-24 max-w-[1240px] mx-auto px-4 sm:px-6 lg:px-8 pt-8 sm:pt-10 focus:outline-none"
-            >
-              <div className="flex flex-wrap items-end justify-between gap-3 pb-4 border-b border-[#E5E7EB]">
-                <div className="min-w-0">
-                  {slot.badge && (
-                    <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.06em] text-[#F47D15]">
-                      <Flame className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                      <span>{slot.badge}</span>
-                    </div>
-                  )}
-                  <h2 className="mt-1 text-xl sm:text-2xl font-bold text-[#07234B] tracking-tight">
-                    {slot.heading}
-                  </h2>
-                  {slot.subtitle && (
-                    <p className="mt-0.5 text-xs sm:text-sm text-[#64748B]">
-                      {slot.subtitle}
-                    </p>
-                  )}
-                </div>
-
-                {slot.ctaLabel && (
-                  <button
-                    type="button"
-                    onClick={() => handlePromoSelect('all')}
-                    className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#008B8B] hover:text-[#07234B] transition-colors cursor-pointer shrink-0"
-                  >
-                    <span>{slot.ctaLabel}</span>
-                    <ArrowRight className="w-4 h-4" aria-hidden="true" />
-                  </button>
-                )}
-              </div>
-
-              <div className="mt-5 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-5">
-                {slot.resolvedProducts.map((product) => (
-                  <ProductCard key={`${slot.id}-${product.id}`} product={product} />
-                ))}
-              </div>
-            </section>
-          ))}
-
         {/* SECTION 3 — Category Filter & Full Multi-Category Catalog */}
         <section
           id="catalog-section"
           aria-label="EaseFinds Storefront Catalog"
           className="scroll-mt-24 max-w-[1240px] mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12"
         >
+          <div id="explore-products" className="scroll-mt-24" />
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-5 border-b border-[#E5E7EB]">
-            <div>
-              <h2 className="text-xl sm:text-2xl font-bold text-[#07234B] tracking-tight">
-                {selectedCategory === 'all'
-                  ? 'Explore All Everyday Finds'
-                  : selectedCategory === 'deals'
-                  ? 'Flash & Bundle Deals'
-                  : selectedCategory}
-              </h2>
-              <p className="mt-0.5 text-xs sm:text-sm text-[#64748B] tabular-nums">
-                Showing {filteredCatalog.length} practical{' '}
-                {filteredCatalog.length === 1 ? 'product' : 'products'}
-                {searchQuery.trim() ? ` matching "${searchQuery.trim()}"` : ''}
-              </p>
+            <div className="flex items-start gap-3">
+              {selectedCategory === 'all' || selectedCategory === 'deals' ? (
+                <MultiCategoryMark
+                  variant="emblem"
+                  tone="light"
+                  size="sm"
+                  className="mt-0.5"
+                />
+              ) : (
+                <span
+                  className={`mt-0.5 w-8 h-8 rounded-lg inline-flex items-center justify-center shrink-0 text-white ${
+                    selectedCategory === 'Tech & Gadgets'
+                      ? 'bg-[#07234B]'
+                      : selectedCategory === 'Health & Wellness'
+                      ? 'bg-[#F47D15]'
+                      : 'bg-[#008B8B]'
+                  }`}
+                >
+                  <CategoryIcon category={selectedCategory} className="w-4 h-4" />
+                </span>
+              )}
+              <div>
+                <h2 className="text-xl sm:text-2xl font-bold text-[#07234B] tracking-tight">
+                  {selectedCategory === 'all' || selectedCategory === 'deals'
+                    ? 'Explore All Everyday Finds'
+                    : selectedCategory}
+                </h2>
+                <p className="mt-0.5 text-xs sm:text-sm text-[#64748B] tabular-nums">
+                  Showing {filteredCatalog.length} practical{' '}
+                  {filteredCatalog.length === 1 ? 'product' : 'products'}
+                  {searchQuery.trim() ? ` matching "${searchQuery.trim()}"` : ''}
+                </p>
+              </div>
             </div>
 
             {/* Category Tabs */}
             <div className="flex items-center gap-2 overflow-x-auto pb-1 md:pb-0">
               {filterTabs.map((tab) => {
                 const isSelected = selectedCategory === tab.id;
+                const iconColorClass = isSelected
+                  ? 'text-white'
+                  : tab.id === 'Tech & Gadgets'
+                  ? 'text-[#07234B]'
+                  : tab.id === 'Health & Wellness'
+                  ? 'text-[#F47D15]'
+                  : 'text-[#008B8B]';
                 return (
                   <button
                     key={tab.id}
                     type="button"
                     onClick={() => setSelectedCategory(tab.id)}
-                    className={`px-3.5 py-2 rounded-md text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    className={`px-3.5 py-2 rounded-md text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
                       isSelected
                         ? 'bg-[#07234B] text-white'
                         : 'bg-white border border-[#E5E7EB] text-[#475569] hover:border-[#008B8B] hover:text-[#07234B]'
                     }`}
                   >
-                    {tab.label}
+                    {tab.id === 'all' ? (
+                      <MultiCategoryMark
+                        variant="stacked"
+                        tone={isSelected ? 'active' : 'light'}
+                        size="xs"
+                      />
+                    ) : (
+                      <CategoryIcon
+                        category={tab.id}
+                        className={`w-3.5 h-3.5 shrink-0 ${iconColorClass}`}
+                      />
+                    )}
+                    <span>{tab.label}</span>
                   </button>
                 );
               })}

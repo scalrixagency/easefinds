@@ -1,5 +1,4 @@
 import {
-  Flame,
   Menu,
   MessageCircle,
   Search,
@@ -58,10 +57,9 @@ export function Header() {
     }
   };
 
-  const navItems: Array<{ id: CategorySelection; label: string; isDeal?: boolean }> = [
+  const navItems: Array<{ id: CategorySelection; label: string }> = [
     { id: 'all', label: 'Home' },
     ...CATEGORY_LIST.map((c) => ({ id: c.id as CategorySelection, label: c.label })),
-    { id: 'deals', label: 'Flash & Bundle Deals', isDeal: true },
   ];
 
   return (
@@ -264,12 +262,9 @@ export function Header() {
                     className={`px-3.5 py-2 rounded text-xs lg:text-[13px] font-semibold whitespace-nowrap shrink-0 transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
                       isActive
                         ? 'bg-[#008B8B] text-white'
-                        : item.isDeal
-                        ? 'text-[#FDBA74] hover:text-white hover:bg-white/10'
                         : 'text-white/90 hover:text-white hover:bg-white/10'
                     }`}
                   >
-                    {item.isDeal && <Flame className="w-3.5 h-3.5 text-[#F47D15]" aria-hidden="true" />}
                     <span>{item.label}</span>
                   </button>
                 </li>
@@ -310,9 +305,6 @@ export function Header() {
                 }`}
               >
                 <span>{item.label}</span>
-                {item.isDeal && (
-                  <Flame className="w-4 h-4 text-[#F47D15]" aria-hidden="true" />
-                )}
               </button>
             );
           })}
