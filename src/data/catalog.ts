@@ -69,9 +69,9 @@ export const HERO_SLIDES: HeroSlide[] = [
     eyebrow: 'EaseFinds.pk Storefront',
     title: 'Useful Finds. Everyday Convenience.',
     subtitle:
-      'Discover practical daily essentials, smart gadgets, and cozy wellness finds — Free Delivery & Cash on Delivery across Pakistan.',
+      'Discover practical daily essentials, smart gadgets, and cozy wellness finds — Cash on Delivery & Allow to Open across Pakistan.',
     ctaLabel: 'Shop All Finds',
-    badgeText: 'Free Delivery · Allow to Open',
+    badgeText: 'Cash on Delivery · Allow to Open',
     targetCategory: 'all',
     imageSrc: '/assets/aistudio/Everyday_Kitchen_Finds_Banner_9db53114.png',
     themeBg: 'from-[#07234B] via-[#0B2E5E] to-[#007474]',
@@ -394,7 +394,7 @@ export const DEFAULT_STORE_CATALOG: LiveProductRecord[] = [
         id: 'wool-cod',
         question: 'Is Cash on Delivery available?',
         answer:
-          'Yes. Free Delivery, Cash on Delivery, and Allow to Open parcel inspection are available across serviceable cities in Pakistan.',
+          'Yes. Cash on Delivery and Allow to Open parcel inspection are available across serviceable cities in Pakistan.',
       },
     ],
     images: [
@@ -478,6 +478,32 @@ export function getPerPieceBundlePrice(product: LiveProductRecord): number {
     : singleOffer.pricePkr;
 }
 
+export function getProductDeliveryFee(
+  product: Pick<LiveProductRecord, 'free_delivery' | 'delivery_fee_pkr'> | null | undefined
+): number {
+  if (!product) return 0;
+  if (product.free_delivery === false) {
+    const fee = Math.round(Number(product.delivery_fee_pkr || 0));
+    return Number.isFinite(fee) && fee > 0 ? fee : 0;
+  }
+  return 0;
+}
+
+export function computeCartDeliveryFee(
+  items: Pick<CartItem, 'freeDelivery' | 'deliveryFeePkr'>[]
+): number {
+  let maxFee = 0;
+  for (const item of items) {
+    if (item.freeDelivery === false) {
+      const fee = Math.round(Number(item.deliveryFeePkr || 0));
+      if (Number.isFinite(fee) && fee > maxFee) {
+        maxFee = fee;
+      }
+    }
+  }
+  return maxFee;
+}
+
 export function buildCartItemForProduct(
   product: LiveProductRecord,
   pieces: number
@@ -488,6 +514,8 @@ export function buildCartItemForProduct(
   const bundlePricePerPiece = getPerPieceBundlePrice(product);
   const unitPricePkr = safePieces > 1 ? bundlePricePerPiece : singleOffer.pricePkr;
   const isPairUnit = Boolean(singleOffer?.label?.toLowerCase().includes('pair'));
+  const deliveryFeePkr = getProductDeliveryFee(product);
+  const freeDelivery = deliveryFeePkr === 0;
 
   return {
     productId: product.id,
@@ -506,6 +534,8 @@ export function buildCartItemForProduct(
     priceBundlePkr: product.price_bundle_pkr,
     quantity: safePieces,
     imageSrc: product.images[0]?.src || `art:${product.slug}`,
+    freeDelivery,
+    deliveryFeePkr,
   };
 }
 
@@ -538,6 +568,14 @@ export function mergeProductCatalog(
         p.compare_at_single_pkr !== undefined
           ? p.compare_at_single_pkr
           : seed?.compare_at_single_pkr ?? null,
+      free_delivery:
+        typeof p.free_delivery === 'boolean'
+          ? p.free_delivery
+          : seed?.free_delivery ?? true,
+      delivery_fee_pkr:
+        typeof p.delivery_fee_pkr === 'number' && Number.isFinite(p.delivery_fee_pkr)
+          ? Math.max(0, Math.round(p.delivery_fee_pkr))
+          : seed?.delivery_fee_pkr ?? 0,
       is_featured:
         typeof p.is_featured === 'boolean' ? p.is_featured : seed?.is_featured ?? false,
       is_flash_deal:

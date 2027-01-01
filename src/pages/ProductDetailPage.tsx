@@ -17,6 +17,7 @@ import { useStore } from '../context/StoreContext';
 import {
   buildCartItemForProduct,
   getPerPieceBundlePrice,
+  getProductDeliveryFee,
   resolveOffersForProduct,
 } from '../data/catalog';
 import { CUSTOMER_FAQS, formatPkr } from '../data/product';
@@ -186,6 +187,7 @@ function ProductDetailContent({ slug }: { slug?: string }) {
   const effectiveUnitPrice =
     pieceQuantity > 1 ? perPieceBundlePrice : singleOffer.pricePkr;
   const effectiveLineTotal = effectiveUnitPrice * pieceQuantity;
+  const effectiveDeliveryFeePkr = getProductDeliveryFee(activeProduct);
   const effectiveSavingsPkr = Math.max(
     0,
     singleOffer.pricePkr * pieceQuantity - effectiveLineTotal
@@ -284,6 +286,7 @@ function ProductDetailContent({ slug }: { slug?: string }) {
                 effectiveLineTotal={effectiveLineTotal}
                 effectiveSavingsPkr={effectiveSavingsPkr}
                 compareAtSinglePkr={activeProduct.compare_at_single_pkr}
+                deliveryFeePkr={effectiveDeliveryFeePkr}
                 averageRating={ratingSummary.average}
                 hasRatings={ratingSummary.count > 0}
                 justAdded={justAdded}
@@ -361,7 +364,7 @@ function ProductDetailContent({ slug }: { slug?: string }) {
                 const unit = lower.includes('pair') ? 'Pair' : lower.includes('set') ? 'Set' : 'Piece';
                 return pieceQuantity === 1 ? `1 ${unit}` : `${pieceQuantity} ${unit}s`;
               })()}{' '}
-              · Free COD
+              · {effectiveDeliveryFeePkr > 0 ? `+${formatPkr(effectiveDeliveryFeePkr)} Delivery` : 'Free Delivery'}
             </span>
             <div className="flex items-baseline gap-1.5 min-w-0">
               <span className="text-sm font-bold text-[#07234B] tabular-nums">
@@ -420,7 +423,7 @@ function ProductDetailContent({ slug }: { slug?: string }) {
         <WhatsAppFloatingWidget
           productTitle={activeProduct.title}
           items={effectiveItems}
-          totalPkr={effectiveLineTotal}
+          totalPkr={effectiveLineTotal + effectiveDeliveryFeePkr}
         />
       )}
     </div>

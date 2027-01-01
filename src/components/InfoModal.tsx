@@ -223,12 +223,48 @@ export function InfoModal({ modalType, onClose }: InfoModalProps) {
           {modalType === 'terms' && (
             <>
               <p>
-                Orders placed on EaseFinds.pk are dispatched across serviceable cities in
-                Pakistan with parcel inspection available prior to payment.
+                By placing an order on <strong className="text-[#07234B]">EaseFinds.pk</strong>,
+                you agree to these terms covering all products across our multi-category
+                storefront, including Daily Essentials, Tech &amp; Gadgets, and Health &amp;
+                Wellness.
               </p>
               <p>
-                Customers are advised to verify bottle-neck compatibility (19L or suitable
-                11L / 15L bottles) before completing an order.
+                <strong className="text-[#07234B]">Orders &amp; Cash on Delivery:</strong>{' '}
+                Orders are dispatched across serviceable cities in Pakistan on a Cash on
+                Delivery (COD) basis. Please ensure your name, mobile number, city, and
+                complete delivery address are accurate so our team can confirm and deliver
+                your parcel smoothly.
+              </p>
+              <p>
+                <strong className="text-[#07234B]">Delivery Charges:</strong> Free Delivery
+                applies on eligible items; where a delivery charge applies to a product, the
+                exact fee and grand total payable on delivery are clearly displayed on the
+                product page, cart, and checkout summary before you confirm your order.
+              </p>
+              <p>
+                <strong className="text-[#07234B]">Allow to Open Inspection:</strong> All
+                EaseFinds.pk orders include parcel inspection upon arrival so you can check
+                your items before paying the rider.
+              </p>
+              <p>
+                <strong className="text-[#07234B]">Pricing &amp; Bundle Offers:</strong>{' '}
+                Displayed prices are in PKR and any 2+ piece bundle savings are applied
+                automatically at checkout. Historical orders retain the exact price, package,
+                and delivery fee shown when placed.
+              </p>
+              <p>
+                <strong className="text-[#07234B]">Returns &amp; Replacements:</strong> If
+                an item arrives damaged, defective, or incorrect, contact us on WhatsApp at{' '}
+                <a
+                  href={STORE_CONTACT.whatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-[#008B8B] hover:underline font-medium tabular-nums"
+                >
+                  {STORE_CONTACT.whatsappNumberDisplay}
+                </a>{' '}
+                within 7 days of delivery with your Order ID and original packaging for a
+                replacement or refund.
               </p>
             </>
           )}

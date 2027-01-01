@@ -2,7 +2,7 @@ import { Check, ShoppingBag, Star } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useStore } from '../context/StoreContext';
-import { getPerPieceBundlePrice } from '../data/catalog';
+import { getPerPieceBundlePrice, getProductDeliveryFee } from '../data/catalog';
 import { formatPkr } from '../data/product';
 import type { LiveProductRecord } from '../types/store';
 import { ProductMediaImage } from './ProductMediaImage';
@@ -26,6 +26,7 @@ export function ProductCard({ product }: ProductCardProps) {
     ? Math.round(((compareAt - product.price_single_pkr) / compareAt) * 100)
     : 0;
   const bundlePerPiece = getPerPieceBundlePrice(product);
+  const deliveryFeePkr = getProductDeliveryFee(product);
   const isOutOfStock = product.in_stock === false;
 
   const handleQuickAdd = (e: React.MouseEvent) => {
@@ -124,6 +125,15 @@ export function ProductCard({ product }: ProductCardProps) {
               2+ Pcs: {formatPkr(bundlePerPiece)}/pc
             </span>
           )}
+          <span
+            className={`text-[11px] font-medium tabular-nums ${
+              deliveryFeePkr > 0 ? 'text-[#64748B]' : 'text-[#008B8B]'
+            }`}
+          >
+            {deliveryFeePkr > 0
+              ? `Delivery: ${formatPkr(deliveryFeePkr)}`
+              : 'Free Delivery'}
+          </span>
         </div>
 
         {/* Actions */}

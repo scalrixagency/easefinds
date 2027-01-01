@@ -51,18 +51,27 @@ const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 const PRODUCT_EXTENDED_COLUMNS =
-  'id, slug, title, tagline, category, description, features, specifications, box_contents, how_to_use, compatibility, faq_items, images, offers, price_single_pkr, price_bundle_pkr, bundle_savings_pkr, compare_at_single_pkr, is_featured, is_flash_deal, in_stock, is_active, created_at, updated_at';
+  'id, slug, title, tagline, category, description, features, specifications, box_contents, how_to_use, compatibility, faq_items, images, offers, price_single_pkr, price_bundle_pkr, bundle_savings_pkr, compare_at_single_pkr, free_delivery, delivery_fee_pkr, is_featured, is_flash_deal, in_stock, is_active, created_at, updated_at';
 
 const PRODUCT_BASE_COLUMNS =
   'id, slug, title, tagline, description, features, specifications, box_contents, how_to_use, compatibility, images, offers, price_single_pkr, price_bundle_pkr, bundle_savings_pkr, is_active, created_at, updated_at';
 
+const PRODUCT_MID_COLUMNS =
+  'id, slug, title, tagline, category, description, features, specifications, box_contents, how_to_use, compatibility, faq_items, images, offers, price_single_pkr, price_bundle_pkr, bundle_savings_pkr, compare_at_single_pkr, is_featured, is_flash_deal, in_stock, is_active, created_at, updated_at';
+
 const ORDER_EXTENDED_COLUMNS =
+  'id, order_number, product_id, product_slug, product_title, offer_id, offer_label, pieces_per_offer, quantity, total_pieces, unit_price_pkr, subtotal_pkr, delivery_fee_pkr, total_pkr, line_items, customer_name, customer_phone, city, delivery_address, payment_method, status, created_at, updated_at';
+
+const ORDER_MID_COLUMNS =
   'id, order_number, product_id, product_slug, product_title, offer_id, offer_label, pieces_per_offer, quantity, total_pieces, unit_price_pkr, total_pkr, line_items, customer_name, customer_phone, city, delivery_address, payment_method, status, created_at, updated_at';
 
 const ORDER_LEGACY_COLUMNS =
   'id, order_number, product_id, product_title, offer_id, offer_label, pieces_per_offer, quantity, total_pieces, unit_price_pkr, total_pkr, customer_name, customer_phone, city, delivery_address, payment_method, status, created_at, updated_at';
 
 const OVERVIEW_ORDER_EXTENDED_COLUMNS =
+  'id, order_number, product_id, product_slug, product_title, offer_label, quantity, total_pieces, subtotal_pkr, delivery_fee_pkr, total_pkr, line_items, customer_name, customer_phone, city, status, created_at';
+
+const OVERVIEW_ORDER_MID_COLUMNS =
   'id, order_number, product_id, product_slug, product_title, offer_label, quantity, total_pieces, total_pkr, line_items, customer_name, customer_phone, city, status, created_at';
 
 const OVERVIEW_ORDER_LEGACY_COLUMNS =
@@ -109,6 +118,8 @@ interface ProductDbRow {
   price_bundle_pkr: number;
   bundle_savings_pkr: number;
   compare_at_single_pkr?: number | null;
+  free_delivery?: boolean;
+  delivery_fee_pkr?: number;
   is_featured?: boolean;
   is_flash_deal?: boolean;
   in_stock?: boolean;
@@ -143,6 +154,13 @@ function enrichProductRow(row: ProductDbRow) {
       row.compare_at_single_pkr !== undefined
         ? row.compare_at_single_pkr
         : seed?.compare_at_single_pkr ?? null,
+    free_delivery: typeof row.free_delivery === 'boolean' ? row.free_delivery : true,
+    delivery_fee_pkr:
+      row.free_delivery === false &&
+      typeof row.delivery_fee_pkr === 'number' &&
+      Number.isFinite(row.delivery_fee_pkr)
+        ? Math.max(0, Math.round(row.delivery_fee_pkr))
+        : 0,
     is_featured:
       typeof row.is_featured === 'boolean' ? row.is_featured : seed?.is_featured ?? false,
     is_flash_deal:
@@ -372,6 +390,14 @@ export function createApiApp(): express.Express {
       if (queryRes.error && isUndefinedColumnError(queryRes.error)) {
         queryRes = await client
           .from('products')
+          .select(PRODUCT_MID_COLUMNS)
+          .eq('is_active', true)
+          .order('created_at', { ascending: true });
+      }
+
+      if (queryRes.error && isUndefinedColumnError(queryRes.error)) {
+        queryRes = await client
+          .from('products')
           .select(PRODUCT_BASE_COLUMNS)
           .eq('is_active', true)
           .order('created_at', { ascending: true });
@@ -467,6 +493,9 @@ export function createApiApp(): express.Express {
         };
 
         let result = await buildQuery(PRODUCT_EXTENDED_COLUMNS);
+        if (result.error && isUndefinedColumnError(result.error)) {
+          result = await buildQuery(PRODUCT_MID_COLUMNS);
+        }
         if (result.error && isUndefinedColumnError(result.error)) {
           result = await buildQuery(PRODUCT_BASE_COLUMNS);
         }
@@ -986,6 +1015,14 @@ export function createApiApp(): express.Express {
       if (productsRes.error && isUndefinedColumnError(productsRes.error)) {
         productsRes = await activeAdminClient
           .from('products')
+          .select(PRODUCT_MID_COLUMNS)
+          .eq('is_active', true)
+          .order('created_at', { ascending: true });
+      }
+
+      if (productsRes.error && isUndefinedColumnError(productsRes.error)) {
+        productsRes = await activeAdminClient
+          .from('products')
           .select(PRODUCT_BASE_COLUMNS)
           .eq('is_active', true)
           .order('created_at', { ascending: true });
@@ -1006,7 +1043,8 @@ export function createApiApp(): express.Express {
         const dbProducts = (productsRes.data || []) as ProductDbRow[];
         const rowsToInsert: Array<Record<string, unknown>> = [];
         const legacyRowsToInsert: Array<Record<string, unknown>> = [];
-        let grandTotalPkr = 0;
+        let subtotalPkr = 0;
+        let maxDeliveryFeePkr = 0;
         let totalPiecesOrdered = 0;
         const orderedProductIds: string[] = [];
         const orderedTitles: string[] = [];
@@ -1084,7 +1122,14 @@ export function createApiApp(): express.Express {
 
           const lineTotal = matchedOffer.pricePkr * item.quantity;
           const linePieces = matchedOffer.pieces * item.quantity;
-          grandTotalPkr += lineTotal;
+          const itemDeliveryFee =
+            product.free_delivery === false
+              ? Math.max(0, Math.round(Number(product.delivery_fee_pkr || 0)))
+              : 0;
+          if (itemDeliveryFee > maxDeliveryFeePkr) {
+            maxDeliveryFeePkr = itemDeliveryFee;
+          }
+          subtotalPkr += lineTotal;
           totalPiecesOrdered += linePieces;
 
           if (!orderedProductIds.includes(product.id)) {
@@ -1134,15 +1179,38 @@ export function createApiApp(): express.Express {
           legacyRowsToInsert.push(baseRow);
           rowsToInsert.push({
             ...baseRow,
+            subtotal_pkr: lineTotal,
+            delivery_fee_pkr: 0,
             product_slug: product.slug,
             line_items: [lineItemSnapshot],
           });
+        }
+
+        // Apply the single highest applicable delivery charge once per checkout
+        const grandTotalPkr = subtotalPkr + maxDeliveryFeePkr;
+        if (maxDeliveryFeePkr > 0 && rowsToInsert.length > 0) {
+          rowsToInsert[0].delivery_fee_pkr = maxDeliveryFeePkr;
+          rowsToInsert[0].total_pkr =
+            Number(rowsToInsert[0].subtotal_pkr || rowsToInsert[0].total_pkr || 0) +
+            maxDeliveryFeePkr;
         }
 
         let insertRes = await activeAdminClient
           .from('orders')
           .insert(rowsToInsert)
           .select('id, order_number, total_pkr, created_at');
+
+        if (insertRes.error && isUndefinedColumnError(insertRes.error)) {
+          // Fallback if migration 008 columns aren't added yet (keep product_slug & line_items if present)
+          const midRows = rowsToInsert.map((row) => {
+            const { subtotal_pkr: _s, delivery_fee_pkr: _d, ...rest } = row;
+            return rest;
+          });
+          insertRes = await activeAdminClient
+            .from('orders')
+            .insert(midRows)
+            .select('id, order_number, total_pkr, created_at');
+        }
 
         if (insertRes.error && isUndefinedColumnError(insertRes.error)) {
           insertRes = await activeAdminClient
@@ -1189,6 +1257,8 @@ export function createApiApp(): express.Express {
             orderReferences,
             metaEventId,
             placedAtIso: insertedOrders[0].created_at,
+            subtotalPkr,
+            deliveryFeePkr: maxDeliveryFeePkr,
             totalPkr: grandTotalPkr,
             customer: { fullName, phone, city, address },
           });
@@ -1197,9 +1267,11 @@ export function createApiApp(): express.Express {
       }
     }
 
-    // Path B: Validated SECURITY DEFINER Postgres RPC (place_cod_order_item_v2 -> place_cod_order_item)
+    // Path B: Validated SECURITY DEFINER Postgres RPC (place_cod_order_item_v3 -> v2 -> place_cod_order_item)
     const rpcClient = activePublicClient || activeAdminClient;
     const orderReferences: string[] = [];
+    let rpcSubtotalPkr = 0;
+    let rpcDeliveryFeePkr = 0;
     let grandTotalPkr = 0;
     let totalPiecesOrdered = 0;
     let placedAtIso = new Date().toISOString();
@@ -1207,22 +1279,52 @@ export function createApiApp(): express.Express {
     const rpcProductTitles: string[] = [];
     const rpcMetaContents: Array<{ id: string; quantity: number; item_price: number }> = [];
 
+    // Resolve UUIDs and delivery fees upfront so we only apply the single highest fee once
+    const resolvedRpcItems: Array<{
+      item: (typeof cleanItems)[number];
+      targetUuid: string | null;
+      candidateSlug: string;
+      feePkr: number;
+    }> = [];
+
     for (const item of cleanItems) {
       const candidateSlug =
         item.slug?.trim() ||
         (item.productId && !UUID_REGEX.test(item.productId) ? item.productId.trim() : '');
       let targetUuid =
         item.productId && UUID_REGEX.test(item.productId) ? item.productId : null;
+      let feePkr = 0;
 
-      if (!targetUuid && candidateSlug && rpcClient) {
-        const { data: matchedProduct } = await rpcClient
+      if (rpcClient && (targetUuid || candidateSlug)) {
+        const lookup = rpcClient
           .from('products')
-          .select('id')
-          .eq('slug', candidateSlug)
-          .eq('is_active', true)
-          .maybeSingle();
-        if (matchedProduct?.id && UUID_REGEX.test(String(matchedProduct.id))) {
-          targetUuid = String(matchedProduct.id);
+          .select('id, free_delivery, delivery_fee_pkr')
+          .eq('is_active', true);
+        const resLookup = await (targetUuid
+          ? lookup.eq('id', targetUuid).maybeSingle()
+          : lookup.eq('slug', candidateSlug).maybeSingle());
+        if (resLookup.data) {
+          const rowData = resLookup.data as {
+            id?: string;
+            free_delivery?: boolean;
+            delivery_fee_pkr?: number;
+          };
+          if (!targetUuid && rowData.id && UUID_REGEX.test(String(rowData.id))) {
+            targetUuid = String(rowData.id);
+          }
+          if (rowData.free_delivery === false) {
+            feePkr = Math.max(0, Math.round(Number(rowData.delivery_fee_pkr || 0)));
+          }
+        } else if (!targetUuid && candidateSlug) {
+          const legacyLookup = await rpcClient
+            .from('products')
+            .select('id')
+            .eq('slug', candidateSlug)
+            .eq('is_active', true)
+            .maybeSingle();
+          if (legacyLookup.data?.id && UUID_REGEX.test(String(legacyLookup.data.id))) {
+            targetUuid = String(legacyLookup.data.id);
+          }
         }
       }
 
@@ -1234,7 +1336,23 @@ export function createApiApp(): express.Express {
         return;
       }
 
-      let rpcRes = await rpcClient!.rpc('place_cod_order_item_v2', {
+      resolvedRpcItems.push({ item, targetUuid, candidateSlug, feePkr });
+    }
+
+    let feeOwnerIndex = 0;
+    let highestFee = 0;
+    for (let i = 0; i < resolvedRpcItems.length; i++) {
+      if (resolvedRpcItems[i].feePkr > highestFee) {
+        highestFee = resolvedRpcItems[i].feePkr;
+        feeOwnerIndex = i;
+      }
+    }
+
+    for (let idx = 0; idx < resolvedRpcItems.length; idx++) {
+      const { item, targetUuid, candidateSlug } = resolvedRpcItems[idx];
+      const applyFee = highestFee > 0 && idx === feeOwnerIndex;
+
+      let rpcRes = await rpcClient!.rpc('place_cod_order_item_v3', {
         p_customer_name: fullName,
         p_customer_phone: phone,
         p_city: city,
@@ -1243,7 +1361,25 @@ export function createApiApp(): express.Express {
         p_product_slug: candidateSlug || null,
         p_offer_id: item.offerId,
         p_quantity: item.quantity,
+        p_apply_delivery_fee: applyFee,
       });
+
+      if (
+        rpcRes.error &&
+        (rpcRes.error.code === 'PGRST202' ||
+          (rpcRes.error.message || '').includes('place_cod_order_item_v3'))
+      ) {
+        rpcRes = await rpcClient!.rpc('place_cod_order_item_v2', {
+          p_customer_name: fullName,
+          p_customer_phone: phone,
+          p_city: city,
+          p_delivery_address: address,
+          p_product_id: targetUuid,
+          p_product_slug: candidateSlug || null,
+          p_offer_id: item.offerId,
+          p_quantity: item.quantity,
+        });
+      }
 
       if (
         rpcRes.error &&
@@ -1273,7 +1409,7 @@ export function createApiApp(): express.Express {
         if (msg.includes('place_cod_order_item') || rpcRes.error.code === 'PGRST202') {
           res.status(503).json({
             error:
-              'Order placement setup is incomplete: please run supabase/migrations/007_order_snapshots_and_attribution.sql in Supabase SQL Editor or check SUPABASE_SERVICE_ROLE_KEY in environment variables.',
+              'Order placement setup is incomplete: please run supabase/migrations/008_delivery_fees_and_spotlight.sql in Supabase SQL Editor or check SUPABASE_SERVICE_ROLE_KEY in environment variables.',
           });
           return;
         }
@@ -1288,6 +1424,8 @@ export function createApiApp(): express.Express {
         product_id?: string;
         product_title?: string;
         total_pieces?: number;
+        subtotal_pkr?: number;
+        delivery_fee_pkr?: number;
         total_pkr?: number;
         created_at?: string;
       } | null;
@@ -1298,12 +1436,19 @@ export function createApiApp(): express.Express {
       }
 
       const lineTotal = Number(record.total_pkr || 0);
+      const lineFee = Math.max(0, Number(record.delivery_fee_pkr || 0));
+      const lineSubtotal =
+        typeof record.subtotal_pkr === 'number'
+          ? record.subtotal_pkr
+          : Math.max(0, lineTotal - lineFee);
       const linePieces = Math.max(
         1,
         Number(record.total_pieces || (item.offerId === 'bundle-2' ? 2 : 1) * item.quantity)
       );
 
       orderReferences.push(record.order_number);
+      rpcSubtotalPkr += lineSubtotal;
+      rpcDeliveryFeePkr += lineFee;
       grandTotalPkr += lineTotal;
       totalPiecesOrdered += linePieces;
       if (record.product_id && !rpcProductIds.includes(record.product_id)) {
@@ -1315,7 +1460,7 @@ export function createApiApp(): express.Express {
       rpcMetaContents.push({
         id: record.product_id || targetUuid || candidateSlug || 'easefinds-order',
         quantity: linePieces,
-        item_price: Math.round(lineTotal / linePieces),
+        item_price: Math.round(lineSubtotal / linePieces),
       });
       if (record.created_at) {
         placedAtIso = record.created_at;
@@ -1350,6 +1495,8 @@ export function createApiApp(): express.Express {
       orderReferences,
       metaEventId,
       placedAtIso,
+      subtotalPkr: rpcSubtotalPkr,
+      deliveryFeePkr: rpcDeliveryFeePkr,
       totalPkr: grandTotalPkr,
       customer: {
         fullName,
@@ -1435,6 +1582,9 @@ export function createApiApp(): express.Express {
 
         let ordersResult = initialOrdersResult;
         if (ordersResult.error && isUndefinedColumnError(ordersResult.error)) {
+          ordersResult = await buildOrdersQuery(ORDER_MID_COLUMNS);
+        }
+        if (ordersResult.error && isUndefinedColumnError(ordersResult.error)) {
           ordersResult = await buildOrdersQuery(ORDER_LEGACY_COLUMNS);
         }
 
@@ -1513,6 +1663,18 @@ export function createApiApp(): express.Express {
             .eq('id', id)
             .select(ORDER_EXTENDED_COLUMNS)
             .maybeSingle();
+
+          if (updateRes.error && isUndefinedColumnError(updateRes.error)) {
+            updateRes = await db
+              .from('orders')
+              .update({
+                status: nextStatus,
+                updated_at: new Date().toISOString(),
+              })
+              .eq('id', id)
+              .select(ORDER_MID_COLUMNS)
+              .maybeSingle();
+          }
 
           if (updateRes.error && isUndefinedColumnError(updateRes.error)) {
             updateRes = await db
@@ -1834,6 +1996,13 @@ export function createApiApp(): express.Express {
         if (recentRes.error && isUndefinedColumnError(recentRes.error)) {
           recentRes = await db
             .from('orders')
+            .select(OVERVIEW_ORDER_MID_COLUMNS)
+            .order('created_at', { ascending: false })
+            .limit(5);
+        }
+        if (recentRes.error && isUndefinedColumnError(recentRes.error)) {
+          recentRes = await db
+            .from('orders')
             .select(OVERVIEW_ORDER_LEGACY_COLUMNS)
             .order('created_at', { ascending: false })
             .limit(5);
@@ -1911,6 +2080,17 @@ export function createApiApp(): express.Express {
     const isFeatured = Boolean(body.is_featured);
     const isFlashDeal = Boolean(body.is_flash_deal);
     const inStock = body.in_stock !== undefined ? Boolean(body.in_stock) : true;
+    const freeDelivery =
+      body.free_delivery !== undefined ? Boolean(body.free_delivery) : true;
+    const rawDeliveryFee =
+      body.delivery_fee_pkr !== undefined && body.delivery_fee_pkr !== ''
+        ? Math.round(Number(body.delivery_fee_pkr))
+        : 0;
+    const deliveryFeePkr = freeDelivery
+      ? 0
+      : Number.isFinite(rawDeliveryFee) && rawDeliveryFee >= 0
+      ? rawDeliveryFee
+      : 0;
 
     const rawSlug = typeof body.slug === 'string' ? body.slug.trim() : '';
     const normalizedSlug = rawSlug ? slugifyProductTitle(rawSlug) : undefined;
@@ -2096,6 +2276,8 @@ export function createApiApp(): express.Express {
           compareAtSingle !== null && Number.isFinite(compareAtSingle)
             ? compareAtSingle
             : null,
+        free_delivery: freeDelivery,
+        delivery_fee_pkr: deliveryFeePkr,
         offers: updatedOffers,
         images: cleanImages,
         ...(features !== undefined ? { features } : {}),
@@ -2133,6 +2315,13 @@ export function createApiApp(): express.Express {
           .from('products')
           .select(PRODUCT_EXTENDED_COLUMNS)
           .order('created_at', { ascending: true });
+
+        if (queryRes.error && isUndefinedColumnError(queryRes.error)) {
+          queryRes = await db
+            .from('products')
+            .select(PRODUCT_MID_COLUMNS)
+            .order('created_at', { ascending: true });
+        }
 
         if (queryRes.error && isUndefinedColumnError(queryRes.error)) {
           queryRes = await db
@@ -2219,6 +2408,19 @@ export function createApiApp(): express.Express {
           .insert(extendedPayload)
           .select(PRODUCT_EXTENDED_COLUMNS)
           .maybeSingle();
+
+        if (insertRes.error && isUndefinedColumnError(insertRes.error)) {
+          const {
+            free_delivery: _fd,
+            delivery_fee_pkr: _df,
+            ...midPayload
+          } = extendedPayload;
+          insertRes = await db
+            .from('products')
+            .insert(midPayload)
+            .select(PRODUCT_MID_COLUMNS)
+            .maybeSingle();
+        }
 
         if (insertRes.error && isUndefinedColumnError(insertRes.error)) {
           insertRes = await db
@@ -2321,6 +2523,23 @@ export function createApiApp(): express.Express {
             .eq('id', id)
             .select(PRODUCT_EXTENDED_COLUMNS)
             .maybeSingle();
+
+          if (updateRes.error && isUndefinedColumnError(updateRes.error)) {
+            const {
+              free_delivery: _fd,
+              delivery_fee_pkr: _df,
+              ...midUpdatePayload
+            } = parsed.data;
+            updateRes = await db
+              .from('products')
+              .update({
+                ...midUpdatePayload,
+                updated_at: nowIso,
+              })
+              .eq('id', id)
+              .select(PRODUCT_MID_COLUMNS)
+              .maybeSingle();
+          }
 
           if (updateRes.error && isUndefinedColumnError(updateRes.error)) {
             updateRes = await db

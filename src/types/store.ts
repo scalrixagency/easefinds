@@ -88,6 +88,8 @@ export interface LiveProductRecord {
   price_bundle_pkr: number;
   bundle_savings_pkr: number;
   compare_at_single_pkr?: number | null;
+  free_delivery?: boolean;
+  delivery_fee_pkr?: number;
   is_featured?: boolean;
   is_flash_deal?: boolean;
   in_stock?: boolean;
@@ -111,6 +113,8 @@ export interface CartItem {
   priceBundlePkr?: number;
   quantity: number;
   imageSrc: string;
+  freeDelivery?: boolean;
+  deliveryFeePkr?: number;
 }
 
 export interface CheckoutFormData {
@@ -125,6 +129,8 @@ export interface OrderConfirmation {
   orderReferences: string[];
   metaEventId?: string;
   placedAtIso: string;
+  subtotalPkr?: number;
+  deliveryFeePkr?: number;
   totalPkr: number;
   customer: CheckoutFormData;
 }
@@ -171,6 +177,8 @@ export interface OrderRecord {
   quantity: number;
   total_pieces: number;
   unit_price_pkr: number;
+  subtotal_pkr?: number | null;
+  delivery_fee_pkr?: number | null;
   total_pkr: number;
   line_items?: OrderLineItemSnapshot[] | null;
   customer_name: string;
@@ -218,6 +226,15 @@ export interface StorefrontAssuranceItem {
   subtitle: string;
 }
 
+export interface StorefrontSpotlightConfig {
+  enabled: boolean;
+  badge: string;
+  heading: string;
+  subtitle: string;
+  ctaLabel: string;
+  productIds: string[];
+}
+
 export interface StorefrontContentConfig {
   heroBannerAlt?: string;
   bannerStripHeadline: string;
@@ -226,6 +243,7 @@ export interface StorefrontContentConfig {
   bannerSecondaryProductSlug: string;
   bannerSecondaryCtaLabel: string;
   heroSlides: StorefrontHeroSlide[];
+  spotlight: StorefrontSpotlightConfig;
   categories: StorefrontCategoryMeta[];
   reviewsHeading: string;
   assurances: StorefrontAssuranceItem[];

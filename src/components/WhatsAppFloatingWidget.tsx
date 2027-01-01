@@ -1,5 +1,6 @@
 import { MessageCircle, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { computeCartDeliveryFee } from '../data/catalog';
 import {
   buildWhatsAppChatUrl,
   buildWhatsAppOrderUrl,
@@ -30,7 +31,8 @@ export function WhatsAppFloatingWidget({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen]);
 
-  const orderUrl = buildWhatsAppOrderUrl(items);
+  const deliveryFeePkr = computeCartDeliveryFee(items);
+  const orderUrl = buildWhatsAppOrderUrl(items, undefined, deliveryFeePkr);
   const chatUrl = buildWhatsAppChatUrl(productTitle);
   const summaryLabel = items
     .map((item) => `${item.offerLabel} × ${item.quantity}`)

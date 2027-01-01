@@ -1,6 +1,7 @@
 import { MessageCircle, Minus, Plus, ShoppingBag, Trash2, X } from 'lucide-react';
 import { useEffect } from 'react';
 import { getCartItemKey } from '../context/StoreContext';
+import { computeCartDeliveryFee } from '../data/catalog';
 import { buildWhatsAppOrderUrl, formatPkr } from '../data/product';
 import type { CartItem } from '../types/store';
 import { ProductMediaImage } from './ProductMediaImage';
@@ -37,7 +38,9 @@ export function CartDrawer({
     (sum, item) => sum + item.unitPricePkr * item.quantity,
     0
   );
-  const whatsappCartUrl = buildWhatsAppOrderUrl(items);
+  const deliveryFeePkr = computeCartDeliveryFee(items);
+  const grandTotalPkr = subtotalPkr + deliveryFeePkr;
+  const whatsappCartUrl = buildWhatsAppOrderUrl(items, undefined, deliveryFeePkr);
 
   return (
     <div
@@ -160,12 +163,24 @@ export function CartDrawer({
           <div className="px-6 py-5 border-t border-[#E5E7EB] bg-[#F8FAFC] space-y-4">
             <div className="space-y-1.5 text-sm">
               <div className="flex items-center justify-between text-[#475569]">
-                <span>Delivery</span>
-                <span className="font-medium text-[#008B8B]">Free Delivery</span>
-              </div>
-              <div className="flex items-center justify-between text-[#07234B] font-semibold text-base">
                 <span>Subtotal</span>
-                <span className="tabular-nums">{formatPkr(subtotalPkr)}</span>
+                <span className="font-medium text-[#07234B] tabular-nums">
+                  {formatPkr(subtotalPkr)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-[#475569]">
+                <span>Delivery</span>
+                <span
+                  className={`font-medium tabular-nums ${
+                    deliveryFeePkr > 0 ? 'text-[#07234B]' : 'text-[#008B8B]'
+                  }`}
+                >
+                  {deliveryFeePkr > 0 ? formatPkr(deliveryFeePkr) : 'Free Delivery'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-[#07234B] font-semibold text-base pt-1.5 border-t border-[#E5E7EB]">
+                <span>Total</span>
+                <span className="tabular-nums">{formatPkr(grandTotalPkr)}</span>
               </div>
               <p className="text-xs text-[#64748B]">
                 Cash on Delivery · Allow to Open parcel before paying

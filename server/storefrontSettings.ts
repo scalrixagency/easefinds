@@ -32,6 +32,15 @@ export interface ServerStorefrontFaqItem {
   answer: string;
 }
 
+export interface ServerStorefrontSpotlightConfig {
+  enabled: boolean;
+  badge: string;
+  heading: string;
+  subtitle: string;
+  ctaLabel: string;
+  productIds: string[];
+}
+
 export interface ServerStorefrontContent {
   heroBannerAlt?: string;
   bannerStripHeadline: string;
@@ -40,6 +49,7 @@ export interface ServerStorefrontContent {
   bannerSecondaryProductSlug: string;
   bannerSecondaryCtaLabel: string;
   heroSlides: ServerStorefrontHeroSlide[];
+  spotlight: ServerStorefrontSpotlightConfig;
   categories: ServerStorefrontCategoryMeta[];
   reviewsHeading: string;
   assurances: ServerStorefrontAssuranceItem[];
@@ -50,7 +60,7 @@ export interface ServerStorefrontContent {
 export const DEFAULT_SERVER_STOREFRONT_CONTENT: ServerStorefrontContent = {
   heroBannerAlt: 'EaseFinds.pk — Useful Finds. Everyday Convenience. Discover More. Live Easier.',
   bannerStripHeadline: 'Useful Finds. Everyday Convenience.',
-  bannerStripSubtext: 'Free COD · Allow to Open Across Pakistan',
+  bannerStripSubtext: 'Cash on Delivery · Allow to Open Across Pakistan',
   bannerPrimaryCtaLabel: 'Shop All Finds',
   bannerSecondaryProductSlug: 'automatic-water-dispenser-pump',
   bannerSecondaryCtaLabel: '#1 Water Pump',
@@ -60,9 +70,9 @@ export const DEFAULT_SERVER_STOREFRONT_CONTENT: ServerStorefrontContent = {
       eyebrow: 'EaseFinds.pk Storefront',
       title: 'Useful Finds. Everyday Convenience.',
       subtitle:
-        'Discover practical daily essentials, smart gadgets, and cozy wellness finds — Free Delivery & Cash on Delivery across Pakistan.',
+        'Discover practical daily essentials, smart gadgets, and cozy wellness finds — Cash on Delivery & Allow to Open across Pakistan.',
       ctaLabel: 'Shop All Finds',
-      badgeText: 'Free Delivery · Allow to Open',
+      badgeText: 'Cash on Delivery · Allow to Open',
       targetCategory: 'all',
       imageSrc: '/assets/aistudio/Everyday_Kitchen_Finds_Banner_9db53114.png',
       themeBg: 'from-[#07234B] via-[#0B2E5E] to-[#007474]',
@@ -105,6 +115,14 @@ export const DEFAULT_SERVER_STOREFRONT_CONTENT: ServerStorefrontContent = {
       themeBg: 'from-[#07234B] via-[#133B6B] to-[#007474]',
     },
   ],
+  spotlight: {
+    enabled: true,
+    badge: 'Value Bundles & Top Picks',
+    heading: 'Shop Flash & Bundle Deals',
+    subtitle: 'Handpicked everyday finds with bundle savings & Cash on Delivery.',
+    ctaLabel: 'View All Deals',
+    productIds: [],
+  },
   categories: [
     {
       id: 'Daily Essentials',
@@ -132,8 +150,8 @@ export const DEFAULT_SERVER_STOREFRONT_CONTENT: ServerStorefrontContent = {
   assurances: [
     {
       id: 'free-delivery',
-      title: 'Free Delivery Across Pakistan',
-      subtitle: 'Reliable nationwide doorstep shipping across serviceable cities.',
+      title: 'Nationwide Delivery',
+      subtitle: 'Free delivery on eligible finds; exact fee shown clearly at checkout.',
     },
     {
       id: 'cod',
@@ -163,7 +181,7 @@ export const DEFAULT_SERVER_STOREFRONT_CONTENT: ServerStorefrontContent = {
       id: 'store-delivery-time',
       question: 'How much are the delivery charges and how long does shipping take?',
       answer:
-        'Free Delivery applies on all storefront orders across serviceable locations. Most orders are confirmed promptly and delivered within 2 to 4 working days depending on your city.',
+        'Free Delivery applies on eligible products; if a delivery fee applies to an item, the exact charge and grand total are clearly shown on the product page, cart, and checkout summary before you place your order. Most orders arrive within 2 to 4 working days depending on your city.',
     },
     {
       id: 'store-bundles-returns',
@@ -278,6 +296,41 @@ export function sanitizeStorefrontContent(
   const strOrDefault = (val: unknown, fallback: string, maxLen = 200) =>
     typeof val === 'string' && val.trim() ? val.trim().slice(0, maxLen) : fallback;
 
+  const rawSpotlight =
+    obj.spotlight && typeof obj.spotlight === 'object'
+      ? (obj.spotlight as Record<string, unknown>)
+      : null;
+  const cleanSpotlight: ServerStorefrontSpotlightConfig = {
+    enabled:
+      typeof rawSpotlight?.enabled === 'boolean'
+        ? rawSpotlight.enabled
+        : DEFAULT_SERVER_STOREFRONT_CONTENT.spotlight.enabled,
+    badge: strOrDefault(
+      rawSpotlight?.badge,
+      DEFAULT_SERVER_STOREFRONT_CONTENT.spotlight.badge,
+      80
+    ),
+    heading: strOrDefault(
+      rawSpotlight?.heading,
+      DEFAULT_SERVER_STOREFRONT_CONTENT.spotlight.heading,
+      120
+    ),
+    subtitle:
+      typeof rawSpotlight?.subtitle === 'string'
+        ? rawSpotlight.subtitle.trim().slice(0, 240)
+        : DEFAULT_SERVER_STOREFRONT_CONTENT.spotlight.subtitle,
+    ctaLabel:
+      typeof rawSpotlight?.ctaLabel === 'string'
+        ? rawSpotlight.ctaLabel.trim().slice(0, 60)
+        : DEFAULT_SERVER_STOREFRONT_CONTENT.spotlight.ctaLabel,
+    productIds: Array.isArray(rawSpotlight?.productIds)
+      ? rawSpotlight.productIds
+          .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+          .map((id) => id.trim())
+          .slice(0, 20)
+      : DEFAULT_SERVER_STOREFRONT_CONTENT.spotlight.productIds,
+  };
+
   return {
     heroBannerAlt: strOrDefault(
       obj.heroBannerAlt,
@@ -312,6 +365,7 @@ export function sanitizeStorefrontContent(
       cleanSlides.length > 0
         ? cleanSlides
         : DEFAULT_SERVER_STOREFRONT_CONTENT.heroSlides,
+    spotlight: cleanSpotlight,
     categories:
       cleanCategories.length === 3
         ? cleanCategories

@@ -22,6 +22,7 @@ import { ProductCard } from '../components/ProductCard';
 import { ProductMediaImage } from '../components/ProductMediaImage';
 import { WhatsAppFloatingWidget } from '../components/WhatsAppFloatingWidget';
 import { type CategorySelection, useStore } from '../context/StoreContext';
+import { computeCartDeliveryFee } from '../data/catalog';
 
 export function StorefrontPage() {
   const {
@@ -75,10 +76,18 @@ export function StorefrontPage() {
 
   const activeSlide = heroSlides[activeSlideIdx] ?? heroSlides[0];
 
-  const flashDealProducts = useMemo(
-    () => products.filter((p) => p.is_flash_deal || p.is_featured).slice(0, 4),
-    [products]
-  );
+  const spotlightConfig = storefrontContent.spotlight;
+
+  const spotlightProducts = useMemo(() => {
+    if (!spotlightConfig.enabled) return [];
+    if (spotlightConfig.productIds && spotlightConfig.productIds.length > 0) {
+      const selected = spotlightConfig.productIds
+        .map((id) => products.find((p) => p.id === id || p.slug === id))
+        .filter((p): p is (typeof products)[number] => Boolean(p));
+      if (selected.length > 0) return selected.slice(0, 8);
+    }
+    return products.filter((p) => p.is_flash_deal || p.is_featured).slice(0, 4);
+  }, [products, spotlightConfig]);
 
   const filteredCatalog = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -97,7 +106,10 @@ export function StorefrontPage() {
   }, [products, selectedCategory, searchQuery]);
 
   const showDealsSpotlight =
-    selectedCategory === 'all' && searchQuery.trim() === '' && flashDealProducts.length > 0;
+    spotlightConfig.enabled &&
+    selectedCategory === 'all' &&
+    searchQuery.trim() === '' &&
+    spotlightProducts.length > 0;
 
   const filterTabs: Array<{ id: CategorySelection; label: string }> = [
     { id: 'all', label: 'All Products' },
@@ -322,35 +334,44 @@ export function StorefrontPage() {
           </div>
         </section>
 
-        {/* SECTION 2 — Flash & Bundle Deals Spotlight */}
+        {/* SECTION 2 — Editable Top Spotlight Section (Separate from the 3 Categories) */}
         {showDealsSpotlight && (
           <section
-            aria-label="Flash and Bundle Deals"
+            aria-label={spotlightConfig.heading}
             className="max-w-[1240px] mx-auto px-4 sm:px-6 lg:px-8 pt-8 sm:pt-10"
           >
             <div className="flex flex-wrap items-end justify-between gap-3 pb-4 border-b border-[#E5E7EB]">
-              <div>
-                <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.06em] text-[#F47D15]">
-                  <Flame className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Value Bundles &amp; Top Picks</span>
-                </div>
+              <div className="min-w-0">
+                {spotlightConfig.badge && (
+                  <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.06em] text-[#F47D15]">
+                    <Flame className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>{spotlightConfig.badge}</span>
+                  </div>
+                )}
                 <h2 className="mt-1 text-xl sm:text-2xl font-bold text-[#07234B] tracking-tight">
-                  Shop Flash &amp; Bundle Deals
+                  {spotlightConfig.heading}
                 </h2>
+                {spotlightConfig.subtitle && (
+                  <p className="mt-0.5 text-xs sm:text-sm text-[#64748B]">
+                    {spotlightConfig.subtitle}
+                  </p>
+                )}
               </div>
 
-              <button
-                type="button"
-                onClick={() => handlePromoSelect('deals')}
-                className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#008B8B] hover:text-[#07234B] transition-colors cursor-pointer"
-              >
-                <span>View All Deals</span>
-                <ArrowRight className="w-4 h-4" aria-hidden="true" />
-              </button>
+              {spotlightConfig.ctaLabel && (
+                <button
+                  type="button"
+                  onClick={() => handlePromoSelect('deals')}
+                  className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#008B8B] hover:text-[#07234B] transition-colors cursor-pointer shrink-0"
+                >
+                  <span>{spotlightConfig.ctaLabel}</span>
+                  <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                </button>
+              )}
             </div>
 
             <div className="mt-5 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-5">
-              {flashDealProducts.map((product) => (
+              {spotlightProducts.map((product) => (
                 <ProductCard key={product.id} product={product} />
               ))}
             </div>
@@ -498,7 +519,11 @@ export function StorefrontPage() {
         <WhatsAppFloatingWidget
           productTitle="EaseFinds.pk Store"
           items={cartItems}
-          totalPkr={cartSubtotalPkr > 0 ? cartSubtotalPkr : 1500}
+          totalPkr={
+            cartSubtotalPkr > 0
+              ? cartSubtotalPkr + computeCartDeliveryFee(cartItems)
+              : 1500
+          }
         />
       )}
     </div>

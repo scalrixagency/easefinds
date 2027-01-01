@@ -25,6 +25,9 @@ const ALL_STATUSES: OrderStatus[] = [
 ];
 
 const ORDER_EXTENDED_COLUMNS =
+  'id, order_number, product_id, product_slug, product_title, offer_id, offer_label, pieces_per_offer, quantity, total_pieces, unit_price_pkr, subtotal_pkr, delivery_fee_pkr, total_pkr, line_items, customer_name, customer_phone, city, delivery_address, payment_method, status, created_at, updated_at';
+
+const ORDER_MID_COLUMNS =
   'id, order_number, product_id, product_slug, product_title, offer_id, offer_label, pieces_per_offer, quantity, total_pieces, unit_price_pkr, total_pkr, line_items, customer_name, customer_phone, city, delivery_address, payment_method, status, created_at, updated_at';
 
 const ORDER_LEGACY_COLUMNS =
@@ -73,6 +76,9 @@ async function fetchOrdersDirectFromSupabase(
   ]);
 
   let listRes = initialListRes;
+  if (listRes.error && isMissingColumnError(listRes.error)) {
+    listRes = await runOrdersQuery(ORDER_MID_COLUMNS);
+  }
   if (listRes.error && isMissingColumnError(listRes.error)) {
     listRes = await runOrdersQuery(ORDER_LEGACY_COLUMNS);
   }
@@ -166,6 +172,14 @@ export function OrdersView() {
             .eq('id', orderId)
             .select(ORDER_EXTENDED_COLUMNS)
             .single();
+          if (sbRes.error && isMissingColumnError(sbRes.error)) {
+            sbRes = await supabaseClient
+              .from('orders')
+              .update({ status: nextStatus, updated_at: new Date().toISOString() })
+              .eq('id', orderId)
+              .select(ORDER_MID_COLUMNS)
+              .single();
+          }
           if (sbRes.error && isMissingColumnError(sbRes.error)) {
             sbRes = await supabaseClient
               .from('orders')
@@ -386,7 +400,20 @@ export function OrdersView() {
                       )}
                     </td>
                     <td className="py-3.5 px-4 text-right font-semibold text-[#07234B] tabular-nums whitespace-nowrap align-top">
-                      {formatPkr(order.total_pkr)}
+                      <div>{formatPkr(order.total_pkr)}</div>
+                      {typeof order.delivery_fee_pkr === 'number' && (
+                        <div
+                          className={`text-[10px] font-medium mt-0.5 ${
+                            order.delivery_fee_pkr > 0
+                              ? 'text-[#C2410C]'
+                              : 'text-[#008B8B]'
+                          }`}
+                        >
+                          {order.delivery_fee_pkr > 0
+                            ? `Incl. ${formatPkr(order.delivery_fee_pkr)} delivery`
+                            : 'Free Delivery'}
+                        </div>
+                      )}
                     </td>
                     <td className="py-3.5 px-4 text-[#64748B] text-xs tabular-nums whitespace-nowrap align-top">
                       {new Date(order.created_at).toLocaleString('en-PK', {

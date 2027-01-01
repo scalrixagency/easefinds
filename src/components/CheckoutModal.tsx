@@ -1,5 +1,6 @@
 import { Check, CheckCircle2, Copy, Loader2, MessageCircle, PackageOpen, Truck, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { computeCartDeliveryFee } from '../data/catalog';
 import {
   buildWhatsAppOrderConfirmationMessage,
   buildWhatsAppOrderConfirmationUrl,
@@ -70,11 +71,13 @@ export function CheckoutModal({
 
   if (!isOpen) return null;
 
-  const totalPkr = items.reduce(
+  const subtotalPkr = items.reduce(
     (sum, item) => sum + item.unitPricePkr * item.quantity,
     0
   );
-  const whatsappOrderUrl = buildWhatsAppOrderUrl(items, formData);
+  const deliveryFeePkr = computeCartDeliveryFee(items);
+  const totalPkr = subtotalPkr + deliveryFeePkr;
+  const whatsappOrderUrl = buildWhatsAppOrderUrl(items, formData, deliveryFeePkr);
 
   const handleFieldChange = (field: keyof CheckoutFormData, value: string) => {
     setFormData((prev) => ({ ...prev, [field]: value }));
@@ -131,9 +134,22 @@ export function CheckoutModal({
     const itemsSnapshot = items.map((item) => ({ ...item }));
     try {
       const result = await submitOrder(formData, apiItems.length > 0 ? apiItems : items);
+      const confirmedDeliveryFee =
+        typeof result.deliveryFeePkr === 'number'
+          ? result.deliveryFeePkr
+          : deliveryFeePkr;
+      const confirmedSubtotal =
+        typeof result.subtotalPkr === 'number'
+          ? result.subtotalPkr
+          : subtotalPkr;
       const confirmedOrder: OrderConfirmation = {
         ...result,
-        totalPkr: totalPkr > 0 ? totalPkr : result.totalPkr,
+        subtotalPkr: confirmedSubtotal,
+        deliveryFeePkr: confirmedDeliveryFee,
+        totalPkr:
+          result.totalPkr > 0
+            ? result.totalPkr
+            : confirmedSubtotal + confirmedDeliveryFee,
       };
       setConfirmedItems(itemsSnapshot);
       setConfirmation(confirmedOrder);
@@ -222,8 +238,24 @@ export function CheckoutModal({
                 <span className="font-semibold text-[#008B8B]">Confirmed · Cash on Delivery</span>
               </div>
               <div className="flex items-center justify-between">
+                <span className="text-[#64748B]">Subtotal</span>
+                <span className="font-medium text-[#07234B] tabular-nums">
+                  {formatPkr(confirmation.subtotalPkr ?? subtotalPkr)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
                 <span className="text-[#64748B]">Delivery Fee</span>
-                <span className="font-medium text-[#008B8B]">Free Delivery</span>
+                <span
+                  className={`font-medium tabular-nums ${
+                    (confirmation.deliveryFeePkr ?? deliveryFeePkr) > 0
+                      ? 'text-[#07234B]'
+                      : 'text-[#008B8B]'
+                  }`}
+                >
+                  {(confirmation.deliveryFeePkr ?? deliveryFeePkr) > 0
+                    ? formatPkr(confirmation.deliveryFeePkr ?? deliveryFeePkr)
+                    : 'Free Delivery'}
+                </span>
               </div>
               <div className="flex items-center justify-between pt-2 border-t border-[#E5E7EB]">
                 <span className="font-semibold text-[#07234B]">Total Payable on Delivery</span>
@@ -246,15 +278,18 @@ export function CheckoutModal({
             {(() => {
               const displayItems = confirmedItems.length > 0 ? confirmedItems : items;
               const orderTotal = confirmation.totalPkr ?? totalPkr;
+              const orderDeliveryFee = confirmation.deliveryFeePkr ?? deliveryFeePkr;
               const confirmationMessage = buildWhatsAppOrderConfirmationMessage({
                 orderReference: confirmation.orderReference,
                 items: displayItems,
+                deliveryFeePkr: orderDeliveryFee,
                 totalPkr: orderTotal,
                 customer: confirmation.customer,
               });
               const confirmationWaUrl = buildWhatsAppOrderConfirmationUrl({
                 orderReference: confirmation.orderReference,
                 items: displayItems,
+                deliveryFeePkr: orderDeliveryFee,
                 totalPkr: orderTotal,
                 customer: confirmation.customer,
               });
@@ -346,19 +381,37 @@ export function CheckoutModal({
                 ))}
               </ul>
 
-              <div className="pt-2.5 border-t border-[#E5E7EB] flex flex-wrap items-center justify-between gap-2 text-xs text-[#475569]">
-                <span className="inline-flex items-center gap-1.5">
-                  <Truck className="w-3.5 h-3.5 text-[#008B8B]" aria-hidden="true" />
-                  Free Delivery
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <PackageOpen className="w-3.5 h-3.5 text-[#008B8B]" aria-hidden="true" />
-                  Allow to Open
-                </span>
+              <div className="pt-2.5 border-t border-[#E5E7EB] space-y-1.5 text-xs text-[#475569]">
+                <div className="flex items-center justify-between">
+                  <span>Subtotal</span>
+                  <span className="font-medium text-[#07234B] tabular-nums">
+                    {formatPkr(subtotalPkr)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Truck className="w-3.5 h-3.5 text-[#008B8B]" aria-hidden="true" />
+                    Delivery Fee
+                  </span>
+                  <span
+                    className={`font-medium tabular-nums ${
+                      deliveryFeePkr > 0 ? 'text-[#07234B]' : 'text-[#008B8B]'
+                    }`}
+                  >
+                    {deliveryFeePkr > 0 ? formatPkr(deliveryFeePkr) : 'Free Delivery'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-[#475569]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <PackageOpen className="w-3.5 h-3.5 text-[#008B8B]" aria-hidden="true" />
+                    Allow to Open Parcel
+                  </span>
+                  <span className="text-[#008B8B] font-medium">Included</span>
+                </div>
               </div>
 
               <div className="pt-2 border-t border-[#E5E7EB] flex items-center justify-between text-sm font-semibold text-[#07234B]">
-                <span>Total</span>
+                <span>Total Payable on Delivery</span>
                 <span className="tabular-nums">{formatPkr(totalPkr)}</span>
               </div>
             </div>

@@ -81,7 +81,7 @@ export function Header() {
             </a>
             <span className="inline-flex items-center gap-1.5 text-[#64748B]">
               <Truck className="w-3.5 h-3.5 text-[#008B8B]" aria-hidden="true" />
-              <span>Free Delivery · Cash on Delivery Across Pakistan</span>
+              <span>Cash on Delivery · Allow to Open Across Pakistan</span>
             </span>
           </div>
 

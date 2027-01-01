@@ -5,18 +5,26 @@ import { STOREFRONT_FAQS } from './product';
 export const DEFAULT_STOREFRONT_CONTENT: StorefrontContentConfig = {
   heroBannerAlt: 'EaseFinds.pk — Useful Finds. Everyday Convenience. Discover More. Live Easier.',
   bannerStripHeadline: 'Useful Finds. Everyday Convenience.',
-  bannerStripSubtext: 'Free COD · Allow to Open Across Pakistan',
+  bannerStripSubtext: 'Cash on Delivery · Allow to Open Across Pakistan',
   bannerPrimaryCtaLabel: 'Shop All Finds',
   bannerSecondaryProductSlug: 'automatic-water-dispenser-pump',
   bannerSecondaryCtaLabel: '#1 Water Pump',
   heroSlides: HERO_SLIDES.map((slide) => ({ ...slide })),
+  spotlight: {
+    enabled: true,
+    badge: 'Value Bundles & Top Picks',
+    heading: 'Shop Flash & Bundle Deals',
+    subtitle: 'Handpicked everyday finds with bundle savings & Cash on Delivery.',
+    ctaLabel: 'View All Deals',
+    productIds: [],
+  },
   categories: CATEGORY_LIST.map((cat) => ({ ...cat })),
   reviewsHeading: 'Our customers love us',
   assurances: [
     {
       id: 'free-delivery',
-      title: 'Free Delivery Across Pakistan',
-      subtitle: 'Reliable nationwide doorstep shipping across serviceable cities.',
+      title: 'Nationwide Delivery',
+      subtitle: 'Free delivery on eligible finds; exact fee shown clearly at checkout.',
     },
     {
       id: 'cod',
@@ -59,6 +67,33 @@ export function mergeStorefrontContent(
       ? raw.faqs
       : DEFAULT_STOREFRONT_CONTENT.faqs;
 
+  const rawSpotlight = raw.spotlight;
+  const spotlight = {
+    enabled:
+      typeof rawSpotlight?.enabled === 'boolean'
+        ? rawSpotlight.enabled
+        : DEFAULT_STOREFRONT_CONTENT.spotlight.enabled,
+    badge:
+      typeof rawSpotlight?.badge === 'string' && rawSpotlight.badge.trim()
+        ? rawSpotlight.badge.trim()
+        : DEFAULT_STOREFRONT_CONTENT.spotlight.badge,
+    heading:
+      typeof rawSpotlight?.heading === 'string' && rawSpotlight.heading.trim()
+        ? rawSpotlight.heading.trim()
+        : DEFAULT_STOREFRONT_CONTENT.spotlight.heading,
+    subtitle:
+      typeof rawSpotlight?.subtitle === 'string'
+        ? rawSpotlight.subtitle.trim()
+        : DEFAULT_STOREFRONT_CONTENT.spotlight.subtitle,
+    ctaLabel:
+      typeof rawSpotlight?.ctaLabel === 'string'
+        ? rawSpotlight.ctaLabel.trim()
+        : DEFAULT_STOREFRONT_CONTENT.spotlight.ctaLabel,
+    productIds: Array.isArray(rawSpotlight?.productIds)
+      ? rawSpotlight.productIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      : DEFAULT_STOREFRONT_CONTENT.spotlight.productIds,
+  };
+
   return {
     heroBannerAlt:
       typeof raw.heroBannerAlt === 'string' && raw.heroBannerAlt.trim()
@@ -85,6 +120,7 @@ export function mergeStorefrontContent(
         ? raw.bannerSecondaryCtaLabel
         : DEFAULT_STOREFRONT_CONTENT.bannerSecondaryCtaLabel,
     heroSlides: slides,
+    spotlight,
     categories,
     reviewsHeading:
       typeof raw.reviewsHeading === 'string' && raw.reviewsHeading.trim()

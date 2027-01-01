@@ -9,7 +9,9 @@ import {
 } from 'react';
 import {
   buildCartItemForProduct,
+  computeCartDeliveryFee,
   DEFAULT_STORE_CATALOG,
+  getProductDeliveryFee,
   mergeProductCatalog,
 } from '../data/catalog';
 import {
@@ -169,6 +171,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (supabaseClient) {
       try {
         const EXTENDED_SELECT =
+          'id, slug, title, tagline, category, description, features, specifications, box_contents, how_to_use, compatibility, faq_items, images, offers, price_single_pkr, price_bundle_pkr, bundle_savings_pkr, compare_at_single_pkr, free_delivery, delivery_fee_pkr, is_featured, is_flash_deal, in_stock, is_active';
+        const MID_SELECT =
           'id, slug, title, tagline, category, description, features, specifications, box_contents, how_to_use, compatibility, faq_items, images, offers, price_single_pkr, price_bundle_pkr, bundle_savings_pkr, compare_at_single_pkr, is_featured, is_flash_deal, in_stock, is_active';
         const BASE_SELECT =
           'id, slug, title, tagline, description, features, specifications, box_contents, how_to_use, compatibility, images, offers, price_single_pkr, price_bundle_pkr, bundle_savings_pkr, is_active';
@@ -179,6 +183,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             .select(EXTENDED_SELECT)
             .eq('is_active', true)
             .order('created_at', { ascending: true });
+
+        if (sbRes.error) {
+          sbRes = await supabaseClient
+            .from('products')
+            .select(MID_SELECT)
+            .eq('is_active', true)
+            .order('created_at', { ascending: true });
+        }
 
         if (sbRes.error) {
           sbRes = await supabaseClient
@@ -297,6 +309,28 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     void refreshRatings();
   }, [refreshCatalog, refreshStorefrontContent, refreshRatings]);
 
+  // Keep cached cart items synced with latest live product delivery fees
+  useEffect(() => {
+    if (catalogLoading || products.length === 0) return;
+    setCartItems((prev) => {
+      let changed = false;
+      const next = prev.map((item) => {
+        const matched = products.find(
+          (p) => p.slug === item.slug || p.id === item.productId
+        );
+        if (!matched) return item;
+        const fee = getProductDeliveryFee(matched);
+        const free = fee === 0;
+        if (item.freeDelivery !== free || (item.deliveryFeePkr || 0) !== fee) {
+          changed = true;
+          return { ...item, freeDelivery: free, deliveryFeePkr: fee };
+        }
+        return item;
+      });
+      return changed ? next : prev;
+    });
+  }, [catalogLoading, products]);
+
   const addProductToCart = useCallback(
     (product: LiveProductRecord, pieces = 1, openDrawer = true) => {
       if (product.in_stock === false) return;
@@ -383,10 +417,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         (sum, item) => sum + item.quantity,
         0
       );
-      const computedOrderTotal = orderedItems.reduce(
+      const computedOrderSubtotal = orderedItems.reduce(
         (sum, item) => sum + item.unitPricePkr * item.quantity,
         0
       );
+      const computedDeliveryFee = computeCartDeliveryFee(orderedItems);
+      const computedOrderTotal = computedOrderSubtotal + computedDeliveryFee;
       const purchaseTotalPkr =
         confirmation.totalPkr > 0 ? confirmation.totalPkr : computedOrderTotal;
       const avgUnitPrice =

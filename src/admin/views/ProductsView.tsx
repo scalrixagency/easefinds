@@ -31,7 +31,8 @@ import { uploadProductMediaFile } from '../mediaUpload';
 
 const BASE_COLUMNS =
   'id, slug, title, tagline, description, features, specifications, box_contents, how_to_use, compatibility, images, offers, price_single_pkr, price_bundle_pkr, bundle_savings_pkr, is_active';
-const EXTENDED_COLUMNS = `${BASE_COLUMNS}, category, compare_at_single_pkr, is_featured, is_flash_deal, in_stock, faq_items`;
+const MID_COLUMNS = `${BASE_COLUMNS}, category, compare_at_single_pkr, is_featured, is_flash_deal, in_stock, faq_items`;
+const EXTENDED_COLUMNS = `${MID_COLUMNS}, free_delivery, delivery_fee_pkr`;
 
 type OfferUnit = 'Piece' | 'Pair' | 'Set';
 
@@ -64,6 +65,13 @@ async function fetchProductsDirect(): Promise<LiveProductRecord[]> {
   if (res.error && isUndefinedColumnMessage(res.error.message)) {
     res = await supabaseClient
       .from('products')
+      .select(MID_COLUMNS)
+      .order('created_at', { ascending: true });
+  }
+
+  if (res.error && isUndefinedColumnMessage(res.error.message)) {
+    res = await supabaseClient
+      .from('products')
       .select(BASE_COLUMNS)
       .order('created_at', { ascending: true });
   }
@@ -72,6 +80,13 @@ async function fetchProductsDirect(): Promise<LiveProductRecord[]> {
   return ((res.data || []) as LiveProductRecord[]).map((p) => ({
     ...p,
     category: p.category || 'Daily Essentials',
+    free_delivery: typeof p.free_delivery === 'boolean' ? p.free_delivery : true,
+    delivery_fee_pkr:
+      p.free_delivery === false &&
+      typeof p.delivery_fee_pkr === 'number' &&
+      Number.isFinite(p.delivery_fee_pkr)
+        ? Math.max(0, Math.round(p.delivery_fee_pkr))
+        : 0,
     in_stock: typeof p.in_stock === 'boolean' ? p.in_stock : true,
     is_featured: Boolean(p.is_featured),
     is_flash_deal: Boolean(p.is_flash_deal),
@@ -119,6 +134,8 @@ export function ProductsView() {
   const [priceSingle, setPriceSingle] = useState(1500);
   const [priceBundle, setPriceBundle] = useState(2800);
   const [compareAtPrice, setCompareAtPrice] = useState<string>('');
+  const [freeDelivery, setFreeDelivery] = useState(true);
+  const [deliveryFeePkr, setDeliveryFeePkr] = useState(0);
   const [isActive, setIsActive] = useState(true);
   const [inStock, setInStock] = useState(true);
   const [isFeatured, setIsFeatured] = useState(false);
@@ -165,6 +182,13 @@ export function ProductsView() {
       p.compare_at_single_pkr && p.compare_at_single_pkr > 0
         ? String(p.compare_at_single_pkr)
         : ''
+    );
+    const isFree = p.free_delivery !== false;
+    setFreeDelivery(isFree);
+    setDeliveryFeePkr(
+      isFree
+        ? 0
+        : Math.max(0, Math.round(Number(p.delivery_fee_pkr || 0)))
     );
     setIsActive(Boolean(p.is_active));
     setInStock(p.in_stock !== false);
@@ -232,6 +256,8 @@ export function ProductsView() {
     setPriceSingle(1500);
     setPriceBundle(2800);
     setCompareAtPrice('');
+    setFreeDelivery(true);
+    setDeliveryFeePkr(0);
     setIsActive(true);
     setInStock(true);
     setIsFeatured(true);
@@ -247,7 +273,7 @@ export function ProductsView() {
     ]);
     setSpecifications([
       { label: 'Product Type', value: 'Everyday Home Essential' },
-      { label: 'Delivery', value: 'Free Delivery Across Pakistan' },
+      { label: 'Delivery', value: 'Cash on Delivery Across Pakistan' },
     ]);
     setBoxContents([
       { id: 'item-1', name: 'Main Product Unit', quantityLabel: '1 Piece', icon: 'pump' },
@@ -268,7 +294,7 @@ export function ProductsView() {
         id: `faq-${Date.now()}`,
         question: 'Is Cash on Delivery available?',
         answer:
-          'Yes. Free Delivery, Cash on Delivery, and Allow to Open parcel inspection are available across serviceable cities in Pakistan.',
+          'Yes. Cash on Delivery and Allow to Open parcel inspection are available across serviceable cities in Pakistan. Any applicable delivery fee is clearly shown at checkout.',
       },
     ]);
   };
@@ -519,6 +545,10 @@ export function ProductsView() {
       price_single_pkr: Math.max(1, Math.round(Number(priceSingle))),
       price_bundle_pkr: Math.max(1, Math.round(Number(priceBundle))),
       compare_at_single_pkr: parsedCompareAt,
+      free_delivery: freeDelivery,
+      delivery_fee_pkr: freeDelivery
+        ? 0
+        : Math.max(0, Math.round(Number(deliveryFeePkr || 0))),
       is_active: isActive,
       in_stock: inStock,
       is_featured: isFeatured,
@@ -550,6 +580,18 @@ export function ProductsView() {
               })
               .select(EXTENDED_COLUMNS)
               .single();
+
+            if (sbRes.error && isUndefinedColumnMessage(sbRes.error.message)) {
+              const { free_delivery: _fd, delivery_fee_pkr: _df, ...midDbPayload } = dbPayload;
+              sbRes = await supabaseClient
+                .from('products')
+                .insert({
+                  ...midDbPayload,
+                  bundle_savings_pkr: bundleSavings,
+                })
+                .select(MID_COLUMNS)
+                .single();
+            }
 
             if (sbRes.error && isUndefinedColumnMessage(sbRes.error.message)) {
               sbRes = await supabaseClient
@@ -609,6 +651,20 @@ export function ProductsView() {
               .eq('id', selectedId)
               .select(EXTENDED_COLUMNS)
               .single();
+
+            if (sbRes.error && isUndefinedColumnMessage(sbRes.error.message)) {
+              const { free_delivery: _fd, delivery_fee_pkr: _df, ...midDbPayload } = dbPayload;
+              sbRes = await supabaseClient
+                .from('products')
+                .update({
+                  ...midDbPayload,
+                  bundle_savings_pkr: bundleSavings,
+                  updated_at: new Date().toISOString(),
+                })
+                .eq('id', selectedId)
+                .select(MID_COLUMNS)
+                .single();
+            }
 
             if (sbRes.error && isUndefinedColumnMessage(sbRes.error.message)) {
               sbRes = await supabaseClient
@@ -1123,6 +1179,87 @@ export function ProductsView() {
               </span>
               <div className="h-10 px-3 rounded-md border border-[#E5E7EB] bg-[#F8FAFC] flex items-center text-sm font-semibold text-[#F47D15] tabular-nums">
                 {bundleSavings > 0 ? `Save ${formatPkr(bundleSavings)}` : 'No discount'}
+              </div>
+            </div>
+          </div>
+
+          {/* Per-Product Delivery Charge Controls */}
+          <div className="pt-4 border-t border-[#E5E7EB] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-semibold text-[#07234B]">
+                  Delivery Charge for This Product
+                </h3>
+                <p className="text-[11px] text-[#64748B]">
+                  Choose Free Delivery or set a custom PKR delivery fee shown at checkout.
+                </p>
+              </div>
+              <span
+                className={`px-2.5 py-1 rounded text-[11px] font-semibold tabular-nums ${
+                  freeDelivery || deliveryFeePkr <= 0
+                    ? 'bg-[#F0FDFA] text-[#008B8B] border border-[#008B8B]/20'
+                    : 'bg-[#FFF7ED] text-[#C2410C] border border-[#F47D15]/30'
+                }`}
+              >
+                {freeDelivery || deliveryFeePkr <= 0
+                  ? 'Free Delivery'
+                  : `Delivery: ${formatPkr(deliveryFeePkr)}`}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+              <div className="sm:col-span-2 grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFreeDelivery(true);
+                    setDeliveryFeePkr(0);
+                  }}
+                  className={`h-10 px-3 rounded-md border text-xs font-semibold transition-colors cursor-pointer ${
+                    freeDelivery
+                      ? 'border-[#008B8B] bg-[#F0FDFA] text-[#007474]'
+                      : 'border-[#D1D5DB] bg-white text-[#475569] hover:border-[#07234B]'
+                  }`}
+                >
+                  Free Delivery
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFreeDelivery(false);
+                    setDeliveryFeePkr((prev) => (prev > 0 ? prev : 200));
+                  }}
+                  className={`h-10 px-3 rounded-md border text-xs font-semibold transition-colors cursor-pointer ${
+                    !freeDelivery
+                      ? 'border-[#F47D15] bg-[#FFF7ED] text-[#C2410C]'
+                      : 'border-[#D1D5DB] bg-white text-[#475569] hover:border-[#07234B]'
+                  }`}
+                >
+                  Paid Delivery (Custom Fee)
+                </button>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="delivery-fee-pkr"
+                  className="block text-xs font-medium text-[#07234B] mb-1.5"
+                >
+                  Delivery Fee (Rs.)
+                </label>
+                <input
+                  id="delivery-fee-pkr"
+                  type="number"
+                  min={0}
+                  step={10}
+                  disabled={freeDelivery}
+                  value={freeDelivery ? 0 : deliveryFeePkr}
+                  onChange={(e) => {
+                    const val = Math.max(0, Math.round(Number(e.target.value || 0)));
+                    setDeliveryFeePkr(Number.isFinite(val) ? val : 0);
+                  }}
+                  placeholder="e.g. 200"
+                  className="w-full h-10 px-3 rounded-md border border-[#D1D5DB] disabled:bg-[#F1F5F9] disabled:text-[#94A3B8] text-sm text-[#07234B] tabular-nums focus:outline-none focus:border-[#07234B]"
+                />
               </div>
             </div>
           </div>

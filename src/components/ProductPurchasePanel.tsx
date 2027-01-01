@@ -26,6 +26,7 @@ interface ProductPurchasePanelProps {
   effectiveLineTotal: number;
   effectiveSavingsPkr: number;
   compareAtSinglePkr?: number | null;
+  deliveryFeePkr?: number;
   averageRating: number;
   hasRatings: boolean;
   justAdded: boolean;
@@ -49,6 +50,7 @@ export function ProductPurchasePanel({
   effectiveLineTotal,
   effectiveSavingsPkr,
   compareAtSinglePkr,
+  deliveryFeePkr = 0,
   averageRating,
   hasRatings,
   justAdded,
@@ -57,7 +59,8 @@ export function ProductPurchasePanel({
   onAddToCart,
   onBuyNow,
 }: ProductPurchasePanelProps) {
-  const whatsappOrderUrl = buildWhatsAppOrderUrl(effectiveItems);
+  const safeDeliveryFee = Math.max(0, Math.round(deliveryFeePkr || 0));
+  const whatsappOrderUrl = buildWhatsAppOrderUrl(effectiveItems, undefined, safeDeliveryFee);
   const singleOffer = offers.find((o) => o.id === 'single') || offers[0];
   const bundleOffer = offers.find((o) => o.id === 'bundle-2' || o.pieces === 2);
   const bundleTwoSavings =
@@ -371,10 +374,16 @@ export function ProductPurchasePanel({
           <Truck className="w-4 h-4 text-[#008B8B] shrink-0 mt-0.5" aria-hidden="true" />
           <span className="min-w-0 flex-1 leading-snug break-words">
             <strong className="font-semibold text-[#07234B]">
-              {PRODUCT_DATA.deliveryLabel}
+              {safeDeliveryFee > 0
+                ? `Delivery: ${formatPkr(safeDeliveryFee)}`
+                : 'Free Delivery'}
             </strong>
             {' — '}
-            <span className="text-[#64748B]">{PRODUCT_DATA.deliveryNote}</span>
+            <span className="text-[#64748B]">
+              {safeDeliveryFee > 0
+                ? 'Flat shipping charge added once per order at checkout'
+                : 'Free shipping across serviceable cities in Pakistan'}
+            </span>
           </span>
         </li>
         <li className="flex items-start gap-2.5 min-w-0">

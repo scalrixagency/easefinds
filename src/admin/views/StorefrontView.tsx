@@ -420,7 +420,7 @@ export function StorefrontView() {
                       id: `slide-${Date.now()}`,
                       eyebrow: 'EaseFinds.pk Highlight',
                       title: 'New Everyday Essential',
-                      subtitle: 'Free Delivery & Cash on Delivery across Pakistan.',
+                      subtitle: 'Cash on Delivery & Allow to Open across Pakistan.',
                       ctaLabel: 'Shop Now',
                       badgeText: 'Allow to Open',
                       targetCategory: 'all',
@@ -687,64 +687,257 @@ export function StorefrontView() {
           </div>
         </section>
 
-        {/* 3. Flash Deals & Featured Product Spotlight */}
-        {products.length > 0 && (
-          <section className="bg-white border border-[#E5E7EB] rounded-lg p-5 sm:p-6 space-y-4">
-            <div className="pb-3 border-b border-[#E5E7EB]">
+        {/* 3. Editable Top Spotlight Section (Separate from the 3 Categories) */}
+        <section className="bg-white border border-[#E5E7EB] rounded-lg p-5 sm:p-6 space-y-5">
+          <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-[#E5E7EB]">
+            <div>
               <h2 className="text-sm font-semibold text-[#07234B] flex items-center gap-1.5">
                 <Flame className="w-4 h-4 text-[#F47D15]" />
-                <span>Featured &amp; Flash Deals Spotlight Products</span>
+                <span>Top Spotlight Section (Above Categories)</span>
               </h2>
               <p className="text-xs text-[#64748B] mt-0.5">
-                Pick which products appear in the homepage &ldquo;Shop Flash &amp; Bundle Deals&rdquo; row.
+                Customize the heading, badge, text, and featured products shown in the dedicated spotlight row above your 3 categories.
               </p>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-              {products.map((prod) => (
-                <div
-                  key={prod.id}
-                  className="p-3 rounded-md border border-[#E5E7EB] bg-[#F8FAFC] flex items-center justify-between gap-2"
-                >
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-[#07234B] truncate">
-                      {prod.title}
-                    </p>
-                    <p className="text-[11px] text-[#64748B] truncate">
-                      {prod.category || 'Daily Essentials'}
-                      {!prod.is_active ? ' · Hidden' : ''}
-                    </p>
-                  </div>
+            <label className="inline-flex items-center gap-2 text-xs font-semibold text-[#07234B] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={content.spotlight.enabled}
+                onChange={(e) =>
+                  setContent((prev) => ({
+                    ...prev,
+                    spotlight: { ...prev.spotlight, enabled: e.target.checked },
+                  }))
+                }
+                className="w-4 h-4 accent-[#008B8B]"
+              />
+              <span>Show Section</span>
+            </label>
+          </div>
 
-                  <div className="flex items-center gap-3 shrink-0">
-                    <label className="inline-flex items-center gap-1 text-[11px] font-medium text-[#07234B] cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={featuredIds.includes(prod.id)}
-                        onChange={() =>
-                          toggleProductFlag(featuredIds, setFeaturedIds, prod.id)
-                        }
-                        className="w-3.5 h-3.5 accent-[#07234B]"
-                      />
-                      <span>Featured</span>
-                    </label>
-                    <label className="inline-flex items-center gap-1 text-[11px] font-medium text-[#F47D15] cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={flashDealIds.includes(prod.id)}
-                        onChange={() =>
-                          toggleProductFlag(flashDealIds, setFlashDealIds, prod.id)
-                        }
-                        className="w-3.5 h-3.5 accent-[#F47D15]"
-                      />
-                      <span>Deal</span>
-                    </label>
-                  </div>
-                </div>
-              ))}
+          {/* Quick Presets */}
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-medium text-[#64748B] mr-1">
+              Quick Presets:
+            </span>
+            {[
+              {
+                label: 'New Year Sale',
+                badge: 'New Year Special',
+                heading: 'New Year Sale',
+                subtitle: 'Handpicked finds at limited-time seasonal prices.',
+                ctaLabel: 'View All Deals',
+              },
+              {
+                label: 'Flash & Bundle Deals',
+                badge: 'Value Bundles & Top Picks',
+                heading: 'Shop Flash & Bundle Deals',
+                subtitle: 'Handpicked everyday finds with bundle savings & Cash on Delivery.',
+                ctaLabel: 'View All Deals',
+              },
+              {
+                label: 'New Arrivals',
+                badge: 'Just Added',
+                heading: 'New Arrivals',
+                subtitle: 'Fresh useful finds newly added across EaseFinds.pk.',
+                ctaLabel: 'Explore All',
+              },
+            ].map((preset) => (
+              <button
+                key={preset.label}
+                type="button"
+                onClick={() =>
+                  setContent((prev) => ({
+                    ...prev,
+                    spotlight: {
+                      ...prev.spotlight,
+                      badge: preset.badge,
+                      heading: preset.heading,
+                      subtitle: preset.subtitle,
+                      ctaLabel: preset.ctaLabel,
+                    },
+                  }))
+                }
+                className={`px-3 py-1.5 rounded-md border text-[11px] font-semibold transition-colors cursor-pointer ${
+                  content.spotlight.heading === preset.heading
+                    ? 'border-[#07234B] bg-[#07234B] text-white'
+                    : 'border-[#D1D5DB] bg-[#F8FAFC] text-[#07234B] hover:border-[#008B8B]'
+                }`}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Heading / Badge / Subtitle / CTA */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <div>
+              <label
+                htmlFor="spotlight-badge"
+                className="block text-[11px] font-medium text-[#07234B] mb-1"
+              >
+                Badge / Eyebrow
+              </label>
+              <input
+                id="spotlight-badge"
+                type="text"
+                value={content.spotlight.badge}
+                onChange={(e) =>
+                  setContent((prev) => ({
+                    ...prev,
+                    spotlight: { ...prev.spotlight, badge: e.target.value },
+                  }))
+                }
+                placeholder="e.g. Value Bundles & Top Picks"
+                className="w-full h-9 px-2.5 rounded border border-[#D1D5DB] bg-white text-xs text-[#07234B]"
+              />
             </div>
-          </section>
-        )}
+
+            <div className="lg:col-span-2">
+              <label
+                htmlFor="spotlight-heading"
+                className="block text-[11px] font-medium text-[#07234B] mb-1"
+              >
+                Section Heading
+              </label>
+              <input
+                id="spotlight-heading"
+                type="text"
+                value={content.spotlight.heading}
+                onChange={(e) =>
+                  setContent((prev) => ({
+                    ...prev,
+                    spotlight: { ...prev.spotlight, heading: e.target.value },
+                  }))
+                }
+                placeholder="e.g. New Year Sale / Shop Flash & Bundle Deals / New Arrivals"
+                className="w-full h-9 px-2.5 rounded border border-[#D1D5DB] bg-white text-xs font-semibold text-[#07234B]"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="spotlight-cta"
+                className="block text-[11px] font-medium text-[#07234B] mb-1"
+              >
+                Link Button Label
+              </label>
+              <input
+                id="spotlight-cta"
+                type="text"
+                value={content.spotlight.ctaLabel}
+                onChange={(e) =>
+                  setContent((prev) => ({
+                    ...prev,
+                    spotlight: { ...prev.spotlight, ctaLabel: e.target.value },
+                  }))
+                }
+                placeholder="e.g. View All Deals"
+                className="w-full h-9 px-2.5 rounded border border-[#D1D5DB] bg-white text-xs text-[#07234B]"
+              />
+            </div>
+
+            <div className="sm:col-span-2 lg:col-span-4">
+              <label
+                htmlFor="spotlight-subtitle"
+                className="block text-[11px] font-medium text-[#07234B] mb-1"
+              >
+                Short Subtext (optional)
+              </label>
+              <input
+                id="spotlight-subtitle"
+                type="text"
+                value={content.spotlight.subtitle}
+                onChange={(e) =>
+                  setContent((prev) => ({
+                    ...prev,
+                    spotlight: { ...prev.spotlight, subtitle: e.target.value },
+                  }))
+                }
+                placeholder="Short description shown under the spotlight heading"
+                className="w-full h-9 px-2.5 rounded border border-[#D1D5DB] bg-white text-xs text-[#07234B]"
+              />
+            </div>
+          </div>
+
+          {products.length > 0 && (
+            <div className="space-y-2.5 pt-2 border-t border-[#E5E7EB]">
+              <p className="text-[11px] text-[#64748B]">
+                Check <strong className="text-[#07234B]">Spotlight</strong> to choose exact products for this section (if none are checked, items marked Featured or Deal appear automatically).
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {products.map((prod) => {
+                  const inSpotlight = content.spotlight.productIds.includes(prod.id);
+                  return (
+                    <div
+                      key={prod.id}
+                      className={`p-3 rounded-md border flex items-center justify-between gap-2 transition-colors ${
+                        inSpotlight
+                          ? 'border-[#008B8B] bg-[#F0FDFA]/50'
+                          : 'border-[#E5E7EB] bg-[#F8FAFC]'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-[#07234B] truncate">
+                          {prod.title}
+                        </p>
+                        <p className="text-[11px] text-[#64748B] truncate">
+                          {prod.category || 'Daily Essentials'}
+                          {!prod.is_active ? ' · Hidden' : ''}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <label className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#008B8B] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={inSpotlight}
+                            onChange={() =>
+                              setContent((prev) => ({
+                                ...prev,
+                                spotlight: {
+                                  ...prev.spotlight,
+                                  productIds: inSpotlight
+                                    ? prev.spotlight.productIds.filter((id) => id !== prod.id)
+                                    : [...prev.spotlight.productIds, prod.id],
+                                },
+                              }))
+                            }
+                            className="w-3.5 h-3.5 accent-[#008B8B]"
+                          />
+                          <span>Spotlight</span>
+                        </label>
+                        <label className="inline-flex items-center gap-1 text-[11px] font-medium text-[#07234B] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={featuredIds.includes(prod.id)}
+                            onChange={() =>
+                              toggleProductFlag(featuredIds, setFeaturedIds, prod.id)
+                            }
+                            className="w-3.5 h-3.5 accent-[#07234B]"
+                          />
+                          <span>Feat.</span>
+                        </label>
+                        <label className="inline-flex items-center gap-1 text-[11px] font-medium text-[#F47D15] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={flashDealIds.includes(prod.id)}
+                            onChange={() =>
+                              toggleProductFlag(flashDealIds, setFlashDealIds, prod.id)
+                            }
+                            className="w-3.5 h-3.5 accent-[#F47D15]"
+                          />
+                          <span>Deal</span>
+                        </label>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </section>
 
         {/* 4. Three Category Promo Cards */}
         <section className="bg-white border border-[#E5E7EB] rounded-lg p-5 sm:p-6 space-y-4">

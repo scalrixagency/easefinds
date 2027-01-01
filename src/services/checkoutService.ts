@@ -57,11 +57,20 @@ async function submitOrderViaSupabaseRpc(
   }
 
   const orderReferences: string[] = [];
+  let subtotalTotalPkr = 0;
+  let deliveryFeeTotalPkr = 0;
   let grandTotalPkr = 0;
   let placedAtIso = new Date().toISOString();
 
   const UUID_REGEX =
     /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+  const resolvedItems: Array<{
+    item: CartItem;
+    targetProductUuid: string | null;
+    candidateSlug: string;
+    feePkr: number;
+  }> = [];
 
   for (const item of items) {
     const candidateSlug =
@@ -69,16 +78,39 @@ async function submitOrderViaSupabaseRpc(
       (item.productId && !UUID_REGEX.test(item.productId) ? item.productId.trim() : '');
     let targetProductUuid =
       item.productId && UUID_REGEX.test(item.productId) ? item.productId : null;
+    let feePkr = 0;
 
-    if (!targetProductUuid && candidateSlug) {
-      const { data: matchedProduct } = await supabaseClient
+    if (targetProductUuid || candidateSlug) {
+      const lookup = supabaseClient
         .from('products')
-        .select('id')
-        .eq('slug', candidateSlug)
-        .eq('is_active', true)
-        .maybeSingle();
-      if (matchedProduct?.id && UUID_REGEX.test(String(matchedProduct.id))) {
-        targetProductUuid = String(matchedProduct.id);
+        .select('id, free_delivery, delivery_fee_pkr')
+        .eq('is_active', true);
+      const resLookup = await (targetProductUuid
+        ? lookup.eq('id', targetProductUuid).maybeSingle()
+        : lookup.eq('slug', candidateSlug).maybeSingle());
+
+      if (resLookup.data) {
+        const rowData = resLookup.data as {
+          id?: string;
+          free_delivery?: boolean;
+          delivery_fee_pkr?: number;
+        };
+        if (!targetProductUuid && rowData.id && UUID_REGEX.test(String(rowData.id))) {
+          targetProductUuid = String(rowData.id);
+        }
+        if (rowData.free_delivery === false) {
+          feePkr = Math.max(0, Math.round(Number(rowData.delivery_fee_pkr || 0)));
+        }
+      } else if (!targetProductUuid && candidateSlug) {
+        const { data: matchedProduct } = await supabaseClient
+          .from('products')
+          .select('id')
+          .eq('slug', candidateSlug)
+          .eq('is_active', true)
+          .maybeSingle();
+        if (matchedProduct?.id && UUID_REGEX.test(String(matchedProduct.id))) {
+          targetProductUuid = String(matchedProduct.id);
+        }
       }
     }
 
@@ -88,7 +120,23 @@ async function submitOrderViaSupabaseRpc(
       );
     }
 
-    let rpcRes = await supabaseClient.rpc('place_cod_order_item_v2', {
+    resolvedItems.push({ item, targetProductUuid, candidateSlug, feePkr });
+  }
+
+  let feeOwnerIdx = 0;
+  let maxFee = 0;
+  for (let i = 0; i < resolvedItems.length; i++) {
+    if (resolvedItems[i].feePkr > maxFee) {
+      maxFee = resolvedItems[i].feePkr;
+      feeOwnerIdx = i;
+    }
+  }
+
+  for (let idx = 0; idx < resolvedItems.length; idx++) {
+    const { item, targetProductUuid, candidateSlug } = resolvedItems[idx];
+    const applyDeliveryFee = maxFee > 0 && idx === feeOwnerIdx;
+
+    let rpcRes = await supabaseClient.rpc('place_cod_order_item_v3', {
       p_customer_name: cleanCustomer.fullName,
       p_customer_phone: cleanCustomer.phone,
       p_city: cleanCustomer.city,
@@ -97,7 +145,25 @@ async function submitOrderViaSupabaseRpc(
       p_product_slug: candidateSlug || null,
       p_offer_id: item.offerId,
       p_quantity: item.quantity,
+      p_apply_delivery_fee: applyDeliveryFee,
     });
+
+    if (
+      rpcRes.error &&
+      (rpcRes.error.code === 'PGRST202' ||
+        rpcRes.error.message.includes('place_cod_order_item_v3'))
+    ) {
+      rpcRes = await supabaseClient.rpc('place_cod_order_item_v2', {
+        p_customer_name: cleanCustomer.fullName,
+        p_customer_phone: cleanCustomer.phone,
+        p_city: cleanCustomer.city,
+        p_delivery_address: cleanCustomer.address,
+        p_product_id: targetProductUuid,
+        p_product_slug: candidateSlug || null,
+        p_offer_id: item.offerId,
+        p_quantity: item.quantity,
+      });
+    }
 
     if (
       rpcRes.error &&
@@ -106,7 +172,7 @@ async function submitOrderViaSupabaseRpc(
     ) {
       if (!targetProductUuid) {
         throw new Error(
-          `Could not resolve product "${item.title}" in the database. Please run supabase/migrations/007_order_snapshots_and_attribution.sql in Supabase SQL Editor and try again.`
+          `Could not resolve product "${item.title}" in the database. Please run supabase/migrations/008_delivery_fees_and_spotlight.sql in Supabase SQL Editor and try again.`
         );
       }
 
@@ -127,7 +193,7 @@ async function submitOrderViaSupabaseRpc(
         rpcRes.error.message.includes('place_cod_order_item'))
     ) {
       throw new Error(
-        'Database order function (place_cod_order_item) is not installed yet. Please run supabase/migrations/007_order_snapshots_and_attribution.sql in Supabase SQL Editor.'
+        'Database order function (place_cod_order_item) is not installed yet. Please run supabase/migrations/008_delivery_fees_and_spotlight.sql in Supabase SQL Editor.'
       );
     }
 
@@ -139,6 +205,8 @@ async function submitOrderViaSupabaseRpc(
 
     const row = rpcRes.data as {
       order_number?: string;
+      subtotal_pkr?: number;
+      delivery_fee_pkr?: number;
       total_pkr?: number;
       created_at?: string;
     } | null;
@@ -147,8 +215,17 @@ async function submitOrderViaSupabaseRpc(
       throw new Error('Unexpected response while saving your order.');
     }
 
+    const lineTotal = Number(row.total_pkr || 0);
+    const lineFee = Math.max(0, Number(row.delivery_fee_pkr || 0));
+    const lineSubtotal =
+      typeof row.subtotal_pkr === 'number'
+        ? row.subtotal_pkr
+        : Math.max(0, lineTotal - lineFee);
+
     orderReferences.push(row.order_number);
-    grandTotalPkr += Number(row.total_pkr || 0);
+    subtotalTotalPkr += lineSubtotal;
+    deliveryFeeTotalPkr += lineFee;
+    grandTotalPkr += lineTotal;
     if (row.created_at) placedAtIso = row.created_at;
   }
 
@@ -158,6 +235,8 @@ async function submitOrderViaSupabaseRpc(
     orderReferences,
     metaEventId: `purchase_${orderReferences.join('_')}`,
     placedAtIso,
+    subtotalPkr: subtotalTotalPkr,
+    deliveryFeePkr: deliveryFeeTotalPkr,
     totalPkr: grandTotalPkr,
     customer: cleanCustomer,
   };
@@ -229,6 +308,10 @@ export async function submitOrder(
     orderReferences: resolvedReferences,
     metaEventId: data.metaEventId || `purchase_${resolvedReferences.join('_')}`,
     placedAtIso: data.placedAtIso || new Date().toISOString(),
+    subtotalPkr:
+      typeof data.subtotalPkr === 'number' ? data.subtotalPkr : fallbackTotal,
+    deliveryFeePkr:
+      typeof data.deliveryFeePkr === 'number' ? data.deliveryFeePkr : 0,
     totalPkr: typeof data.totalPkr === 'number' ? data.totalPkr : fallbackTotal,
     customer: {
       fullName: data.customer?.fullName || cleanCustomer.fullName,

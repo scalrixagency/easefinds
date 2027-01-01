@@ -221,8 +221,7 @@ export const STORE_CONTACT = {
   whatsappDigits: '923123009968',
   whatsappUrl: 'https://wa.me/923123009968',
   facebookUrl: 'https://www.facebook.com/easefinds.pk',
-  instagramUrl:
-    'https://www.instagram.com/easefinds.pk/?fbclid=IwY2xjawV-TP5leHRuA2FlbQIxMQBwZG9mBGJyaWQRMVhmcVFqZHhaQjBzbnp5WHJzcnRjBmFwcF9pZAEwAAEfE1g8qvuQ9x06Fj0FyR5qzZYAC2bxmq-r2JYf4tF9ceBaudh6WdrxgOEOGo0_aem_71eSpPSEgSKKNzCUZIILPA',
+  instagramUrl: 'https://www.instagram.com/ease.findspk/',
   deliveryCoverageNote: 'Serviceable cities across Pakistan',
 };
 
@@ -239,13 +238,16 @@ export function buildWhatsAppChatUrl(productTitle?: string): string {
 
 export function buildWhatsAppOrderUrl(
   items: Pick<CartItem, 'title' | 'offerLabel' | 'unitPricePkr' | 'quantity'>[],
-  customer?: Partial<CheckoutFormData>
+  customer?: Partial<CheckoutFormData>,
+  deliveryFeePkr = 0
 ): string {
   const safeItems = items.length > 0 ? items : [];
-  const totalPkr = safeItems.reduce(
+  const subtotalPkr = safeItems.reduce(
     (sum, item) => sum + item.unitPricePkr * item.quantity,
     0
   );
+  const safeFee = Math.max(0, Math.round(deliveryFeePkr || 0));
+  const totalPkr = subtotalPkr + safeFee;
 
   const lines: string[] = [
     'Assalam-o-Alaikum EaseFinds.pk! I would like to place an order:',
@@ -260,7 +262,10 @@ export function buildWhatsAppOrderUrl(
     );
   });
 
-  if (totalPkr > 0) {
+  if (subtotalPkr > 0) {
+    lines.push(
+      `• Delivery Fee: ${safeFee > 0 ? formatPkr(safeFee) : 'Free Delivery'}`
+    );
     lines.push(`• Total Amount: ${formatPkr(totalPkr)}`);
   }
 
@@ -304,7 +309,7 @@ export const STOREFRONT_FAQS: ProductFaqItem[] = [
     id: 'store-delivery-time',
     question: 'How much are the delivery charges and how long does shipping take?',
     answer:
-      'Free Delivery applies on all storefront orders across serviceable locations. Most orders are confirmed promptly and delivered within 2 to 4 working days depending on your city.',
+      'Free Delivery applies on eligible products; if a delivery fee applies to an item, the exact charge and grand total are clearly shown on the product page, cart, and checkout summary before you place your order. Most orders arrive within 2 to 4 working days depending on your city.',
   },
   {
     id: 'store-bundles-returns',
@@ -317,10 +322,12 @@ export const STOREFRONT_FAQS: ProductFaqItem[] = [
 export function buildWhatsAppOrderConfirmationMessage(params: {
   orderReference: string;
   items: Pick<CartItem, 'title' | 'offerLabel' | 'unitPricePkr' | 'quantity'>[];
+  deliveryFeePkr?: number;
   totalPkr: number;
   customer?: Partial<CheckoutFormData>;
 }): string {
   const safeItems = params.items.length > 0 ? params.items : [];
+  const safeFee = Math.max(0, Math.round(params.deliveryFeePkr || 0));
   const lines: string[] = [
     '*EaseFinds.pk — Order Confirmation*',
     `Order ID: ${params.orderReference}`,
@@ -338,7 +345,11 @@ export function buildWhatsAppOrderConfirmationMessage(params: {
   });
 
   lines.push('');
-  lines.push(`*Total Payable on Delivery:* ${formatPkr(params.totalPkr)} (Free Delivery)`);
+  const deliveryText =
+    safeFee > 0 ? `Includes ${formatPkr(safeFee)} Delivery` : 'Free Delivery';
+  lines.push(
+    `*Total Payable on Delivery:* ${formatPkr(params.totalPkr)} (${deliveryText})`
+  );
 
   if (
     params.customer?.fullName ||
@@ -365,6 +376,7 @@ export function buildWhatsAppOrderConfirmationMessage(params: {
 export function buildWhatsAppOrderConfirmationUrl(params: {
   orderReference: string;
   items: Pick<CartItem, 'title' | 'offerLabel' | 'unitPricePkr' | 'quantity'>[];
+  deliveryFeePkr?: number;
   totalPkr: number;
   customer?: Partial<CheckoutFormData>;
 }): string {
