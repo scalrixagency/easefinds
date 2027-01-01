@@ -1,14 +1,17 @@
-import { Heart, Home, Smartphone } from 'lucide-react';
+import { Heart, Home, Smartphone, Sparkles } from 'lucide-react';
 import type { ProductCategory } from '../types/store';
 
 export type CategoryIconTone = 'light' | 'dark' | 'active';
 
 interface CategoryIconProps {
-  category: ProductCategory | string;
+  category: ProductCategory | 'campaign' | string;
   className?: string;
 }
 
 export function CategoryIcon({ category, className = 'w-3.5 h-3.5' }: CategoryIconProps) {
+  if (category === 'campaign') {
+    return <Sparkles className={className} strokeWidth={2} aria-hidden="true" />;
+  }
   if (category === 'Tech & Gadgets') {
     return <Smartphone className={className} strokeWidth={2} aria-hidden="true" />;
   }
@@ -195,8 +198,8 @@ export function MultiCategoryShowcase() {
       <div className="flex items-center justify-center gap-3">
         <MultiCategoryMark variant="emblem" tone="dark" size="lg" />
         <div className="text-left leading-tight">
-          <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#99F6E4]">
-            All 3 Categories
+          <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-[#FDBA74]">
+            Limited Time
           </p>
           <p className="text-sm font-bold text-white">EaseFinds.pk Store</p>
         </div>

@@ -74,7 +74,7 @@ function loadCachedRatings(): RatingsState {
   }
 }
 
-export type CategorySelection = ProductCategory | 'all' | 'deals';
+export type CategorySelection = ProductCategory | 'all' | 'deals' | 'campaign';
 
 interface StoreContextValue {
   products: LiveProductRecord[];

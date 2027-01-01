@@ -654,7 +654,7 @@ export function StorefrontView() {
                       }}
                       className="h-9 px-2.5 rounded border border-[#D1D5DB] bg-white text-xs text-[#07234B]"
                     >
-                      <option value="cat:spotlight">Action: Top Spotlight Section</option>
+                      <option value="cat:spotlight">Action: 4th Custom Category</option>
                       <option value="cat:all">Action: All Categories</option>
                       {PRODUCT_CATEGORIES.map((cat) => (
                         <option key={cat} value={`cat:${cat}`}>
@@ -688,16 +688,16 @@ export function StorefrontView() {
           </div>
         </section>
 
-        {/* 3. Single Optional Supportive Campaign Slot (Off until enabled by Admin) */}
+        {/* 3. Customizable 4th Category (Alongside the 3 Fixed Categories) */}
         <section className="bg-white border border-[#E5E7EB] rounded-lg p-5 sm:p-6 space-y-5">
           <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-[#E5E7EB]">
             <div>
               <h2 className="text-sm font-semibold text-[#07234B] flex items-center gap-1.5">
                 <Flame className="w-4 h-4 text-[#F47D15]" />
-                <span>Optional Supportive Campaign Section</span>
+                <span>4th Custom Category (Alongside the 3 Fixed Categories)</span>
               </h2>
               <p className="text-xs text-[#64748B] mt-0.5">
-                One optional multi-category grid above your 3 core categories. Stays hidden until you turn it On and select products.
+                Rename this 4th category anytime (e.g. New Year Sale, New Arrivals, Seasonal Offer) and tick which products belong to it. Appears cleanly in the top nav, hero badge, filter chips, and category cards.
               </p>
             </div>
 
@@ -733,10 +733,10 @@ export function StorefrontView() {
           {!content.spotlight.enabled ? (
             <div className="rounded-md border border-dashed border-[#CBD5E1] bg-[#F8FAFC] px-4 py-5 text-center space-y-1">
               <p className="text-xs font-semibold text-[#07234B]">
-                This optional campaign section is currently turned Off.
+                The 4th custom category is currently turned Off.
               </p>
               <p className="text-[11px] text-[#64748B]">
-                Nothing will show or auto-fill above your 3 categories. Clicking the New Year Sale banner will scroll shoppers directly to all products.
+                Only the 3 fixed categories (Daily Essentials, Tech &amp; Gadgets, Health &amp; Wellness) will show in the storefront until you turn this back On.
               </p>
             </div>
           ) : (
@@ -751,22 +751,22 @@ export function StorefrontView() {
                     label: 'New Year Sale',
                     badge: 'Limited Time',
                     heading: 'New Year Sale',
-                    subtitle: 'Selected picks across Daily Essentials, Tech & Gadgets, and Health & Wellness.',
-                    ctaLabel: 'Explore All Finds',
+                    subtitle: 'Selected seasonal offers curated by EaseFinds.pk.',
+                    ctaLabel: 'Shop New Year Sale',
                   },
                   {
                     label: 'New Arrivals',
                     badge: 'Just Added',
                     heading: 'New Arrivals',
-                    subtitle: 'Fresh useful finds newly added across all 3 categories.',
-                    ctaLabel: 'Explore All Finds',
+                    subtitle: 'Fresh useful finds newly added across EaseFinds.pk.',
+                    ctaLabel: 'Shop New Arrivals',
                   },
                   {
-                    label: 'Seasonal Sale',
+                    label: 'Seasonal Offer',
                     badge: 'Seasonal Offer',
-                    heading: 'Seasonal Sale',
+                    heading: 'Seasonal Offer',
                     subtitle: 'Handpicked everyday essentials for this season.',
-                    ctaLabel: 'Explore All Finds',
+                    ctaLabel: 'Shop Seasonal Offer',
                   },
                 ].map((preset) => (
                   <button
@@ -824,7 +824,7 @@ export function StorefrontView() {
                     htmlFor="spotlight-heading"
                     className="block text-[11px] font-medium text-[#07234B] mb-1"
                   >
-                    Campaign Heading
+                    4th Category Name / Label
                   </label>
                   <input
                     id="spotlight-heading"
@@ -836,7 +836,7 @@ export function StorefrontView() {
                         spotlight: { ...prev.spotlight, heading: e.target.value },
                       }))
                     }
-                    placeholder="e.g. New Year Sale / New Arrivals / Seasonal Sale"
+                    placeholder="e.g. New Year Sale / New Arrivals / Seasonal Offer"
                     className="w-full h-9 px-2.5 rounded border border-[#D1D5DB] bg-white text-xs font-semibold text-[#07234B]"
                   />
                 </div>
@@ -846,7 +846,7 @@ export function StorefrontView() {
                     htmlFor="spotlight-cta"
                     className="block text-[11px] font-medium text-[#07234B] mb-1"
                   >
-                    Link Button Label
+                    Hero CTA Label (auto-updates from name)
                   </label>
                   <input
                     id="spotlight-cta"
@@ -858,7 +858,7 @@ export function StorefrontView() {
                         spotlight: { ...prev.spotlight, ctaLabel: e.target.value },
                       }))
                     }
-                    placeholder="e.g. Explore All Finds"
+                    placeholder="e.g. Shop New Year Sale"
                     className="w-full h-9 px-2.5 rounded border border-[#D1D5DB] bg-white text-xs text-[#07234B]"
                   />
                 </div>
@@ -880,7 +880,7 @@ export function StorefrontView() {
                         spotlight: { ...prev.spotlight, subtitle: e.target.value },
                       }))
                     }
-                    placeholder="Short description shown under the campaign heading"
+                    placeholder="Short description for this 4th category"
                     className="w-full h-9 px-2.5 rounded border border-[#D1D5DB] bg-white text-xs text-[#07234B]"
                   />
                 </div>
@@ -889,7 +889,7 @@ export function StorefrontView() {
               {products.length > 0 && (
                 <div className="space-y-4 pt-3 border-t border-[#E5E7EB]">
                   <p className="text-[11px] text-[#64748B]">
-                    Tick products from your 3 core categories to show in this section ({content.spotlight.productIds.length} selected). Only ticked products appear — nothing is auto-filled.
+                    Tick which products belong in <strong className="text-[#07234B]">{content.spotlight.heading || 'this 4th category'}</strong> ({content.spotlight.productIds.length} selected). Only ticked products appear — nothing is auto-filled.
                   </p>
 
                   {PRODUCT_CATEGORIES.map((categoryName) => {

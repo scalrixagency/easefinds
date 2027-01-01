@@ -20,6 +20,7 @@ export function Header() {
   const {
     selectedCategory,
     setSelectedCategory,
+    storefrontContent,
     searchQuery,
     setSearchQuery,
     totalCartCount,
@@ -27,6 +28,10 @@ export function Header() {
     setIsCartOpen,
     setInfoModal,
   } = useStore();
+
+  const customCategoryConfig = storefrontContent.spotlight;
+  const customCategoryLabel = customCategoryConfig.heading?.trim() || 'New Year Sale';
+  const showCustomCategory = customCategoryConfig.enabled;
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -36,10 +41,10 @@ export function Header() {
     if (location.pathname !== '/') {
       navigate('/');
       window.setTimeout(() => {
-        document.getElementById('catalog-section')?.scrollIntoView({ behavior: 'smooth' });
+        (document.getElementById('explore-products') || document.getElementById('catalog-section'))?.scrollIntoView({ behavior: 'smooth' });
       }, 80);
     } else if (cat !== 'all') {
-      document.getElementById('catalog-section')?.scrollIntoView({ behavior: 'smooth' });
+      (document.getElementById('explore-products') || document.getElementById('catalog-section'))?.scrollIntoView({ behavior: 'smooth' });
     } else {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
@@ -57,9 +62,12 @@ export function Header() {
     }
   };
 
-  const navItems: Array<{ id: CategorySelection; label: string }> = [
+  const navItems: Array<{ id: CategorySelection; label: string; isCustom?: boolean }> = [
     { id: 'all', label: 'Home' },
     ...CATEGORY_LIST.map((c) => ({ id: c.id as CategorySelection, label: c.label })),
+    ...(showCustomCategory
+      ? [{ id: 'campaign' as CategorySelection, label: customCategoryLabel, isCustom: true }]
+      : []),
   ];
 
   return (
@@ -141,7 +149,12 @@ export function Header() {
           >
             <select
               aria-label="Filter search by category"
-              value={selectedCategory === 'deals' ? 'all' : selectedCategory}
+              value={
+                selectedCategory === 'deals' ||
+                (selectedCategory === 'campaign' && !showCustomCategory)
+                  ? 'all'
+                  : selectedCategory
+              }
               onChange={(e) => setSelectedCategory(e.target.value as CategorySelection)}
               className="h-full px-3.5 bg-[#F8FAFC] border-r border-[#E5E7EB] text-xs font-medium text-[#07234B] focus:outline-none cursor-pointer shrink-0"
             >
@@ -151,6 +164,9 @@ export function Header() {
                   {cat}
                 </option>
               ))}
+              {showCustomCategory && (
+                <option value="campaign">{customCategoryLabel}</option>
+              )}
             </select>
 
             <input
@@ -262,6 +278,8 @@ export function Header() {
                     className={`px-3.5 py-2 rounded text-xs lg:text-[13px] font-semibold whitespace-nowrap shrink-0 transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
                       isActive
                         ? 'bg-[#008B8B] text-white'
+                        : item.isCustom
+                        ? 'text-[#FDBA74] hover:text-white hover:bg-white/10'
                         : 'text-white/90 hover:text-white hover:bg-white/10'
                     }`}
                   >

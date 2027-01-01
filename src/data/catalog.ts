@@ -79,10 +79,10 @@ export const HERO_SLIDES: HeroSlide[] = [
   },
   {
     id: 'hero-new-year-sale',
-    eyebrow: 'Limited Time · All 3 Categories',
-    title: 'New Year Sale — Up to 30% Off',
+    eyebrow: 'Limited Time',
+    title: 'New Year Sale',
     subtitle:
-      'Apni favorite everyday finds par payein up to 30% off across Daily Essentials, Tech & Gadgets, and Health & Wellness.',
+      'Apni favorite everyday finds par payein up to 30% off — Cash on Delivery across Pakistan.',
     ctaLabel: 'Shop New Year Sale',
     badgeText: 'Up to 30% Off',
     targetCategory: 'spotlight',
