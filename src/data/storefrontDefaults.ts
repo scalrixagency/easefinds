@@ -17,6 +17,7 @@ export const DEFAULT_STOREFRONT_CONTENT: StorefrontContentConfig = {
     subtitle: 'Handpicked everyday finds with bundle savings & Cash on Delivery.',
     ctaLabel: 'View All Deals',
     productIds: [],
+    extraSlots: [],
   },
   categories: CATEGORY_LIST.map((cat) => ({ ...cat })),
   reviewsHeading: 'Our customers love us',
@@ -68,6 +69,30 @@ export function mergeStorefrontContent(
       : DEFAULT_STOREFRONT_CONTENT.faqs;
 
   const rawSpotlight = raw.spotlight;
+  const extraSlots = Array.isArray(rawSpotlight?.extraSlots)
+    ? rawSpotlight.extraSlots
+        .filter((slot): slot is NonNullable<typeof slot> => Boolean(slot && typeof slot === 'object'))
+        .map((slot, idx) => ({
+          id:
+            typeof slot.id === 'string' && slot.id.trim()
+              ? slot.id.trim()
+              : `spotlight-slot-${idx + 2}`,
+          enabled: typeof slot.enabled === 'boolean' ? slot.enabled : true,
+          badge: typeof slot.badge === 'string' ? slot.badge.trim() : '',
+          heading:
+            typeof slot.heading === 'string' && slot.heading.trim()
+              ? slot.heading.trim()
+              : `Spotlight Campaign ${idx + 2}`,
+          subtitle: typeof slot.subtitle === 'string' ? slot.subtitle.trim() : '',
+          ctaLabel: typeof slot.ctaLabel === 'string' ? slot.ctaLabel.trim() : '',
+          productIds: Array.isArray(slot.productIds)
+            ? slot.productIds.filter(
+                (id): id is string => typeof id === 'string' && id.trim().length > 0
+              )
+            : [],
+        }))
+    : [];
+
   const spotlight = {
     enabled:
       typeof rawSpotlight?.enabled === 'boolean'
@@ -92,6 +117,7 @@ export function mergeStorefrontContent(
     productIds: Array.isArray(rawSpotlight?.productIds)
       ? rawSpotlight.productIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
       : DEFAULT_STOREFRONT_CONTENT.spotlight.productIds,
+    extraSlots,
   };
 
   return {

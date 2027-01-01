@@ -9,7 +9,7 @@ import {
   Sparkles,
   Truck,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { CartDrawer } from '../components/CartDrawer';
 import { CheckoutModal } from '../components/CheckoutModal';
@@ -23,6 +23,7 @@ import { ProductMediaImage } from '../components/ProductMediaImage';
 import { WhatsAppFloatingWidget } from '../components/WhatsAppFloatingWidget';
 import { type CategorySelection, useStore } from '../context/StoreContext';
 import { computeCartDeliveryFee } from '../data/catalog';
+import type { StorefrontHeroSlide } from '../types/store';
 
 export function StorefrontPage() {
   const {
@@ -47,17 +48,80 @@ export function StorefrontPage() {
     getProductRating,
   } = useStore();
 
-  const heroSlides = storefrontContent.heroSlides;
+  const rawHeroSlides = storefrontContent.heroSlides;
   const categoryList = storefrontContent.categories;
   const storefrontFaqs = storefrontContent.faqs;
   const assurances = storefrontContent.assurances;
+  const spotlightConfig = storefrontContent.spotlight;
 
   const leadRating = getProductRating(products[0]?.id || 'automatic-water-dispenser-pump');
 
+  const spotlightProducts = useMemo(() => {
+    if (!spotlightConfig.enabled) return [];
+    if (spotlightConfig.productIds && spotlightConfig.productIds.length > 0) {
+      return spotlightConfig.productIds
+        .map((id) => products.find((p) => p.id === id || p.slug === id))
+        .filter((p): p is (typeof products)[number] => Boolean(p));
+    }
+    return products.filter((p) => p.is_flash_deal || p.is_featured).slice(0, 4);
+  }, [products, spotlightConfig]);
+
+  const activeExtraSpotlights = useMemo(() => {
+    const slots = spotlightConfig.extraSlots || [];
+    return slots
+      .filter((slot) => slot.enabled && Array.isArray(slot.productIds) && slot.productIds.length > 0)
+      .map((slot) => ({
+        ...slot,
+        resolvedProducts: slot.productIds
+          .map((id) => products.find((p) => p.id === id || p.slug === id))
+          .filter((p): p is (typeof products)[number] => Boolean(p)),
+      }))
+      .filter((slot) => slot.resolvedProducts.length > 0);
+  }, [products, spotlightConfig.extraSlots]);
+
+  const heroSlides = useMemo(() => {
+    const hasNewYearOrSpotlightSlide = rawHeroSlides.some(
+      (s) =>
+        s.targetCategory === 'spotlight' ||
+        s.id === 'hero-new-year-sale' ||
+        /new\s*year/i.test(s.title)
+    );
+    if (hasNewYearOrSpotlightSlide || rawHeroSlides.length === 0) {
+      return rawHeroSlides;
+    }
+    const promoImage =
+      spotlightProducts[0]?.images?.[0]?.src ||
+      products[0]?.images?.[0]?.src ||
+      '/assets/aistudio/1_cf8410bc.jpg';
+    const newYearSlide: StorefrontHeroSlide = {
+      id: 'hero-new-year-sale',
+      eyebrow: 'Limited Time · New Year Sale',
+      title: 'New Year Sale — Up to 30% Off',
+      subtitle:
+        'Apni favorite everyday finds par payein up to 30% off — Cash on Delivery & Allow to Open across Pakistan.',
+      ctaLabel: 'Shop New Year Sale',
+      badgeText: 'Up to 30% Off',
+      targetCategory: 'spotlight',
+      imageSrc: promoImage,
+      themeBg: 'from-[#07234B] via-[#0B3166] to-[#006D6D]',
+    };
+    return [rawHeroSlides[0], newYearSlide, ...rawHeroSlides.slice(1)];
+  }, [rawHeroSlides, spotlightProducts, products]);
+
   const [activeSlideIdx, setActiveSlideIdx] = useState(0);
+  const [spotlightHighlighted, setSpotlightHighlighted] = useState(false);
+  const spotlightHighlightTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     document.title = 'EaseFinds.pk — Useful Finds, Everyday Ease.';
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (spotlightHighlightTimerRef.current !== null) {
+        window.clearTimeout(spotlightHighlightTimerRef.current);
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -75,19 +139,10 @@ export function StorefrontPage() {
   }, [heroSlides.length]);
 
   const activeSlide = heroSlides[activeSlideIdx] ?? heroSlides[0];
-
-  const spotlightConfig = storefrontContent.spotlight;
-
-  const spotlightProducts = useMemo(() => {
-    if (!spotlightConfig.enabled) return [];
-    if (spotlightConfig.productIds && spotlightConfig.productIds.length > 0) {
-      const selected = spotlightConfig.productIds
-        .map((id) => products.find((p) => p.id === id || p.slug === id))
-        .filter((p): p is (typeof products)[number] => Boolean(p));
-      if (selected.length > 0) return selected.slice(0, 8);
-    }
-    return products.filter((p) => p.is_flash_deal || p.is_featured).slice(0, 4);
-  }, [products, spotlightConfig]);
+  const isActiveSlideSpotlight =
+    activeSlide.targetCategory === 'spotlight' ||
+    activeSlide.id === 'hero-new-year-sale' ||
+    /new\s*year/i.test(activeSlide.title);
 
   const filteredCatalog = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -111,6 +166,11 @@ export function StorefrontPage() {
     searchQuery.trim() === '' &&
     spotlightProducts.length > 0;
 
+  const showExtraSpotlights =
+    selectedCategory === 'all' &&
+    searchQuery.trim() === '' &&
+    activeExtraSpotlights.length > 0;
+
   const filterTabs: Array<{ id: CategorySelection; label: string }> = [
     { id: 'all', label: 'All Products' },
     ...categoryList.map((cat) => ({
@@ -123,6 +183,43 @@ export function StorefrontPage() {
   const handlePromoSelect = (cat: CategorySelection) => {
     setSelectedCategory(cat);
     document.getElementById('catalog-section')?.scrollIntoView({ behavior: 'smooth' });
+  };
+
+  const handleScrollToSpotlight = () => {
+    const hasSpotlightTarget =
+      (spotlightConfig.enabled && spotlightProducts.length > 0) ||
+      activeExtraSpotlights.length > 0;
+
+    if (!hasSpotlightTarget) {
+      handlePromoSelect('deals');
+      return;
+    }
+
+    const needsReset = selectedCategory !== 'all' || searchQuery.trim() !== '';
+    if (needsReset) {
+      setSelectedCategory('all');
+      setSearchQuery('');
+    }
+
+    window.setTimeout(
+      () => {
+        const el =
+          document.getElementById('spotlight-section') ||
+          document.getElementById(`spotlight-extra-${activeExtraSpotlights[0]?.id || ''}`);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          el.focus({ preventScroll: true });
+          setSpotlightHighlighted(true);
+          if (spotlightHighlightTimerRef.current !== null) {
+            window.clearTimeout(spotlightHighlightTimerRef.current);
+          }
+          spotlightHighlightTimerRef.current = window.setTimeout(() => {
+            setSpotlightHighlighted(false);
+          }, 1800);
+        }
+      },
+      needsReset ? 80 : 10
+    );
   };
 
   return (
@@ -180,7 +277,29 @@ export function StorefrontPage() {
                   </div>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 lg:grid-cols-12 items-center gap-6 px-6 py-8 sm:px-10 sm:py-10 lg:px-14 lg:py-12 min-h-[290px] md:min-h-[360px]">
+                <div
+                  role={isActiveSlideSpotlight ? 'button' : undefined}
+                  tabIndex={isActiveSlideSpotlight ? 0 : undefined}
+                  onClick={isActiveSlideSpotlight ? handleScrollToSpotlight : undefined}
+                  onKeyDown={
+                    isActiveSlideSpotlight
+                      ? (e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            handleScrollToSpotlight();
+                          }
+                        }
+                      : undefined
+                  }
+                  aria-label={
+                    isActiveSlideSpotlight
+                      ? `${activeSlide.title} — jump to featured spotlight section`
+                      : undefined
+                  }
+                  className={`grid grid-cols-1 lg:grid-cols-12 items-center gap-6 px-6 py-8 sm:px-10 sm:py-10 lg:px-14 lg:py-12 min-h-[290px] md:min-h-[360px] ${
+                    isActiveSlideSpotlight ? 'cursor-pointer' : ''
+                  }`}
+                >
                   {/* Left Copy */}
                   <div className="lg:col-span-7 space-y-4 z-10">
                     <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.08em] text-[#99F6E4]">
@@ -201,6 +320,7 @@ export function StorefrontPage() {
                       {activeSlide.targetSlug ? (
                         <Link
                           to={`/product/${activeSlide.targetSlug}`}
+                          onClick={(e) => e.stopPropagation()}
                           className="h-11 px-6 rounded-md bg-[#F47D15] hover:bg-[#DC6C0B] text-white text-sm font-semibold transition-colors inline-flex items-center gap-2 shadow-xs"
                         >
                           <span>{activeSlide.ctaLabel}</span>
@@ -209,9 +329,14 @@ export function StorefrontPage() {
                       ) : (
                         <button
                           type="button"
-                          onClick={() =>
-                            handlePromoSelect(activeSlide.targetCategory || 'all')
-                          }
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (isActiveSlideSpotlight || activeSlide.targetCategory === 'spotlight') {
+                              handleScrollToSpotlight();
+                            } else {
+                              handlePromoSelect(activeSlide.targetCategory || 'all');
+                            }
+                          }}
                           className="h-11 px-6 rounded-md bg-[#F47D15] hover:bg-[#DC6C0B] text-white text-sm font-semibold transition-colors inline-flex items-center gap-2 shadow-xs cursor-pointer"
                         >
                           <span>{activeSlide.ctaLabel}</span>
@@ -221,7 +346,10 @@ export function StorefrontPage() {
 
                       <button
                         type="button"
-                        onClick={() => handlePromoSelect('all')}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handlePromoSelect('all');
+                        }}
                         className="h-11 px-5 rounded-md border border-white/25 bg-white/10 hover:bg-white/20 text-white text-sm font-medium transition-colors cursor-pointer"
                       >
                         Browse All Categories
@@ -246,11 +374,12 @@ export function StorefrontPage() {
               {/* Prev / Next Controls */}
               <button
                 type="button"
-                onClick={() =>
+                onClick={(e) => {
+                  e.stopPropagation();
                   setActiveSlideIdx(
                     (prev) => (prev - 1 + heroSlides.length) % heroSlides.length
-                  )
-                }
+                  );
+                }}
                 aria-label="Previous slide"
                 className="hidden sm:flex absolute left-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-white/90 hover:bg-white text-[#07234B] items-center justify-center shadow transition-colors cursor-pointer z-20"
               >
@@ -258,9 +387,10 @@ export function StorefrontPage() {
               </button>
               <button
                 type="button"
-                onClick={() =>
-                  setActiveSlideIdx((prev) => (prev + 1) % heroSlides.length)
-                }
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setActiveSlideIdx((prev) => (prev + 1) % heroSlides.length);
+                }}
                 aria-label="Next slide"
                 className="hidden sm:flex absolute right-3 top-1/2 -translate-y-1/2 w-9 h-9 rounded-full bg-white/90 hover:bg-white text-[#07234B] items-center justify-center shadow transition-colors cursor-pointer z-20"
               >
@@ -286,7 +416,19 @@ export function StorefrontPage() {
             </div>
 
             {/* New Year Sale Promotional Banner */}
-            <div className="mt-4 sm:mt-5 relative overflow-hidden rounded-xl border border-[#0B356E] bg-gradient-to-r from-[#07234B] via-[#0B3166] to-[#006D6D] text-white shadow-sm">
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={handleScrollToSpotlight}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  handleScrollToSpotlight();
+                }
+              }}
+              aria-label="New Year Sale Is Live — scroll to spotlight products"
+              className="mt-4 sm:mt-5 relative overflow-hidden rounded-xl border border-[#0B356E] bg-gradient-to-r from-[#07234B] via-[#0B3166] to-[#006D6D] text-white shadow-sm cursor-pointer transition-shadow hover:shadow-md focus:outline-none focus-visible:ring-2 focus-visible:ring-[#F47D15]"
+            >
               <div
                 aria-hidden="true"
                 className="pointer-events-none absolute -right-12 -top-12 h-44 w-44 rounded-full bg-[#F47D15]/20 blur-2xl"
@@ -322,7 +464,10 @@ export function StorefrontPage() {
 
                   <button
                     type="button"
-                    onClick={() => handlePromoSelect('deals')}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleScrollToSpotlight();
+                    }}
                     className="h-10 sm:h-11 px-5 sm:px-6 rounded-md bg-[#F47D15] hover:bg-[#DC6C0B] active:scale-[0.985] text-white text-xs sm:text-sm font-semibold transition-all inline-flex items-center justify-center gap-2 shadow-sm cursor-pointer whitespace-nowrap"
                   >
                     <span>Shop Sale Now</span>
@@ -334,49 +479,107 @@ export function StorefrontPage() {
           </div>
         </section>
 
-        {/* SECTION 2 — Editable Top Spotlight Section (Separate from the 3 Categories) */}
+        {/* SECTION 2 — Single Editable Top Spotlight Section (Strict Selection, Above the 3 Categories) */}
         {showDealsSpotlight && (
           <section
+            id="spotlight-section"
+            tabIndex={-1}
             aria-label={spotlightConfig.heading}
-            className="max-w-[1240px] mx-auto px-4 sm:px-6 lg:px-8 pt-8 sm:pt-10"
+            className="scroll-mt-24 max-w-[1240px] mx-auto px-4 sm:px-6 lg:px-8 pt-8 sm:pt-10 focus:outline-none"
           >
-            <div className="flex flex-wrap items-end justify-between gap-3 pb-4 border-b border-[#E5E7EB]">
-              <div className="min-w-0">
-                {spotlightConfig.badge && (
-                  <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.06em] text-[#F47D15]">
-                    <Flame className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                    <span>{spotlightConfig.badge}</span>
-                  </div>
-                )}
-                <h2 className="mt-1 text-xl sm:text-2xl font-bold text-[#07234B] tracking-tight">
-                  {spotlightConfig.heading}
-                </h2>
-                {spotlightConfig.subtitle && (
-                  <p className="mt-0.5 text-xs sm:text-sm text-[#64748B]">
-                    {spotlightConfig.subtitle}
-                  </p>
+            <div
+              className={`rounded-xl transition-all duration-500 ${
+                spotlightHighlighted
+                  ? 'ring-2 ring-[#F47D15] ring-offset-4 ring-offset-[#F8FAFC]'
+                  : ''
+              }`}
+            >
+              <div className="flex flex-wrap items-end justify-between gap-3 pb-4 border-b border-[#E5E7EB]">
+                <div className="min-w-0">
+                  {spotlightConfig.badge && (
+                    <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.06em] text-[#F47D15]">
+                      <Flame className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>{spotlightConfig.badge}</span>
+                    </div>
+                  )}
+                  <h2 className="mt-1 text-xl sm:text-2xl font-bold text-[#07234B] tracking-tight">
+                    {spotlightConfig.heading}
+                  </h2>
+                  {spotlightConfig.subtitle && (
+                    <p className="mt-0.5 text-xs sm:text-sm text-[#64748B]">
+                      {spotlightConfig.subtitle}
+                    </p>
+                  )}
+                </div>
+
+                {spotlightConfig.ctaLabel && (
+                  <button
+                    type="button"
+                    onClick={() => handlePromoSelect('deals')}
+                    className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#008B8B] hover:text-[#07234B] transition-colors cursor-pointer shrink-0"
+                  >
+                    <span>{spotlightConfig.ctaLabel}</span>
+                    <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                  </button>
                 )}
               </div>
 
-              {spotlightConfig.ctaLabel && (
-                <button
-                  type="button"
-                  onClick={() => handlePromoSelect('deals')}
-                  className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#008B8B] hover:text-[#07234B] transition-colors cursor-pointer shrink-0"
-                >
-                  <span>{spotlightConfig.ctaLabel}</span>
-                  <ArrowRight className="w-4 h-4" aria-hidden="true" />
-                </button>
-              )}
-            </div>
-
-            <div className="mt-5 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-5">
-              {spotlightProducts.map((product) => (
-                <ProductCard key={product.id} product={product} />
-              ))}
+              <div className="mt-5 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-5">
+                {spotlightProducts.map((product) => (
+                  <ProductCard key={product.id} product={product} />
+                ))}
+              </div>
             </div>
           </section>
         )}
+
+        {/* Optional Extra Spotlight Slots (only rendered if admin added & enabled more slots) */}
+        {showExtraSpotlights &&
+          activeExtraSpotlights.map((slot) => (
+            <section
+              key={slot.id}
+              id={`spotlight-extra-${slot.id}`}
+              tabIndex={-1}
+              aria-label={slot.heading}
+              className="scroll-mt-24 max-w-[1240px] mx-auto px-4 sm:px-6 lg:px-8 pt-8 sm:pt-10 focus:outline-none"
+            >
+              <div className="flex flex-wrap items-end justify-between gap-3 pb-4 border-b border-[#E5E7EB]">
+                <div className="min-w-0">
+                  {slot.badge && (
+                    <div className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.06em] text-[#F47D15]">
+                      <Flame className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>{slot.badge}</span>
+                    </div>
+                  )}
+                  <h2 className="mt-1 text-xl sm:text-2xl font-bold text-[#07234B] tracking-tight">
+                    {slot.heading}
+                  </h2>
+                  {slot.subtitle && (
+                    <p className="mt-0.5 text-xs sm:text-sm text-[#64748B]">
+                      {slot.subtitle}
+                    </p>
+                  )}
+                </div>
+
+                {slot.ctaLabel && (
+                  <button
+                    type="button"
+                    onClick={() => handlePromoSelect('all')}
+                    className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#008B8B] hover:text-[#07234B] transition-colors cursor-pointer shrink-0"
+                  >
+                    <span>{slot.ctaLabel}</span>
+                    <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+
+              <div className="mt-5 grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-5">
+                {slot.resolvedProducts.map((product) => (
+                  <ProductCard key={`${slot.id}-${product.id}`} product={product} />
+                ))}
+              </div>
+            </section>
+          ))}
 
         {/* SECTION 3 — Category Filter & Full Multi-Category Catalog */}
         <section

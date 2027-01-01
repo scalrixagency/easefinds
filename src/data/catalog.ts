@@ -57,7 +57,7 @@ export interface HeroSlide {
   ctaLabel: string;
   badgeText: string;
   targetSlug?: string;
-  targetCategory?: ProductCategory | 'all' | 'deals';
+  targetCategory?: ProductCategory | 'all' | 'deals' | 'spotlight';
   imageSrc: string;
   themeBg: string;
   isBannerImage?: boolean;
@@ -76,6 +76,18 @@ export const HERO_SLIDES: HeroSlide[] = [
     imageSrc: '/assets/aistudio/Everyday_Kitchen_Finds_Banner_9db53114.png',
     themeBg: 'from-[#07234B] via-[#0B2E5E] to-[#007474]',
     isBannerImage: true,
+  },
+  {
+    id: 'hero-new-year-sale',
+    eyebrow: 'Limited Time · New Year Sale',
+    title: 'New Year Sale — Up to 30% Off',
+    subtitle:
+      'Apni favorite everyday finds par payein up to 30% off — Cash on Delivery & Allow to Open across Pakistan.',
+    ctaLabel: 'Shop New Year Sale',
+    badgeText: 'Up to 30% Off',
+    targetCategory: 'spotlight',
+    imageSrc: '/assets/aistudio/1_cf8410bc.jpg',
+    themeBg: 'from-[#07234B] via-[#0B3166] to-[#006D6D]',
   },
   {
     id: 'hero-water-pump',

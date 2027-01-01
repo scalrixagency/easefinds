@@ -6,7 +6,7 @@ export interface ServerStorefrontHeroSlide {
   ctaLabel: string;
   badgeText: string;
   targetSlug?: string;
-  targetCategory?: 'Daily Essentials' | 'Tech & Gadgets' | 'Health & Wellness' | 'all' | 'deals';
+  targetCategory?: 'Daily Essentials' | 'Tech & Gadgets' | 'Health & Wellness' | 'all' | 'deals' | 'spotlight';
   imageSrc: string;
   themeBg: string;
   isBannerImage?: boolean;
@@ -32,6 +32,16 @@ export interface ServerStorefrontFaqItem {
   answer: string;
 }
 
+export interface ServerStorefrontSpotlightSlot {
+  id: string;
+  enabled: boolean;
+  badge: string;
+  heading: string;
+  subtitle: string;
+  ctaLabel: string;
+  productIds: string[];
+}
+
 export interface ServerStorefrontSpotlightConfig {
   enabled: boolean;
   badge: string;
@@ -39,6 +49,7 @@ export interface ServerStorefrontSpotlightConfig {
   subtitle: string;
   ctaLabel: string;
   productIds: string[];
+  extraSlots?: ServerStorefrontSpotlightSlot[];
 }
 
 export interface ServerStorefrontContent {
@@ -77,6 +88,18 @@ export const DEFAULT_SERVER_STOREFRONT_CONTENT: ServerStorefrontContent = {
       imageSrc: '/assets/aistudio/Everyday_Kitchen_Finds_Banner_9db53114.png',
       themeBg: 'from-[#07234B] via-[#0B2E5E] to-[#007474]',
       isBannerImage: true,
+    },
+    {
+      id: 'hero-new-year-sale',
+      eyebrow: 'Limited Time · New Year Sale',
+      title: 'New Year Sale — Up to 30% Off',
+      subtitle:
+        'Apni favorite everyday finds par payein up to 30% off — Cash on Delivery & Allow to Open across Pakistan.',
+      ctaLabel: 'Shop New Year Sale',
+      badgeText: 'Up to 30% Off',
+      targetCategory: 'spotlight',
+      imageSrc: '/assets/aistudio/1_cf8410bc.jpg',
+      themeBg: 'from-[#07234B] via-[#0B3166] to-[#006D6D]',
     },
     {
       id: 'hero-water-pump',
@@ -122,6 +145,7 @@ export const DEFAULT_SERVER_STOREFRONT_CONTENT: ServerStorefrontContent = {
     subtitle: 'Handpicked everyday finds with bundle savings & Cash on Delivery.',
     ctaLabel: 'View All Deals',
     productIds: [],
+    extraSlots: [],
   },
   categories: [
     {
@@ -234,6 +258,7 @@ export function sanitizeStorefrontContent(
       targetCategory:
         item.targetCategory === 'all' ||
         item.targetCategory === 'deals' ||
+        item.targetCategory === 'spotlight' ||
         VALID_CATEGORY_IDS.has(String(item.targetCategory))
           ? (item.targetCategory as ServerStorefrontHeroSlide['targetCategory'])
           : undefined,
@@ -300,6 +325,33 @@ export function sanitizeStorefrontContent(
     obj.spotlight && typeof obj.spotlight === 'object'
       ? (obj.spotlight as Record<string, unknown>)
       : null;
+  const rawExtraSlots = Array.isArray(rawSpotlight?.extraSlots)
+    ? rawSpotlight.extraSlots
+    : [];
+  const cleanExtraSlots: ServerStorefrontSpotlightSlot[] = [];
+  for (let i = 0; i < rawExtraSlots.length && i < 4; i++) {
+    const slot = rawExtraSlots[i] as Record<string, unknown>;
+    if (!slot || typeof slot !== 'object') continue;
+    cleanExtraSlots.push({
+      id:
+        String(slot.id || `spotlight-slot-${i + 2}`).trim().slice(0, 60) ||
+        `spotlight-slot-${i + 2}`,
+      enabled: typeof slot.enabled === 'boolean' ? slot.enabled : true,
+      badge: typeof slot.badge === 'string' ? slot.badge.trim().slice(0, 80) : '',
+      heading: strOrDefault(slot.heading, `Spotlight Campaign ${i + 2}`, 120),
+      subtitle:
+        typeof slot.subtitle === 'string' ? slot.subtitle.trim().slice(0, 240) : '',
+      ctaLabel:
+        typeof slot.ctaLabel === 'string' ? slot.ctaLabel.trim().slice(0, 60) : '',
+      productIds: Array.isArray(slot.productIds)
+        ? slot.productIds
+            .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+            .map((id) => id.trim())
+            .slice(0, 20)
+        : [],
+    });
+  }
+
   const cleanSpotlight: ServerStorefrontSpotlightConfig = {
     enabled:
       typeof rawSpotlight?.enabled === 'boolean'
@@ -329,6 +381,7 @@ export function sanitizeStorefrontContent(
           .map((id) => id.trim())
           .slice(0, 20)
       : DEFAULT_SERVER_STOREFRONT_CONTENT.spotlight.productIds,
+    extraSlots: cleanExtraSlots,
   };
 
   return {

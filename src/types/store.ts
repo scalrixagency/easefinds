@@ -206,7 +206,7 @@ export interface StorefrontHeroSlide {
   ctaLabel: string;
   badgeText: string;
   targetSlug?: string;
-  targetCategory?: ProductCategory | 'all' | 'deals';
+  targetCategory?: ProductCategory | 'all' | 'deals' | 'spotlight';
   imageSrc: string;
   themeBg: string;
   isBannerImage?: boolean;
@@ -226,6 +226,16 @@ export interface StorefrontAssuranceItem {
   subtitle: string;
 }
 
+export interface StorefrontSpotlightSlot {
+  id: string;
+  enabled: boolean;
+  badge: string;
+  heading: string;
+  subtitle: string;
+  ctaLabel: string;
+  productIds: string[];
+}
+
 export interface StorefrontSpotlightConfig {
   enabled: boolean;
   badge: string;
@@ -233,6 +243,7 @@ export interface StorefrontSpotlightConfig {
   subtitle: string;
   ctaLabel: string;
   productIds: string[];
+  extraSlots?: StorefrontSpotlightSlot[];
 }
 
 export interface StorefrontContentConfig {
