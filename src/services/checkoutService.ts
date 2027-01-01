@@ -64,15 +64,37 @@ async function submitOrderViaSupabaseRpc(
     /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
   for (const item of items) {
-    const targetProductUuid =
+    const candidateSlug =
+      item.slug?.trim() ||
+      (item.productId && !UUID_REGEX.test(item.productId) ? item.productId.trim() : '');
+    let targetProductUuid =
       item.productId && UUID_REGEX.test(item.productId) ? item.productId : null;
 
-    let rpcRes = await supabaseClient.rpc('place_cod_order_item', {
+    if (!targetProductUuid && candidateSlug) {
+      const { data: matchedProduct } = await supabaseClient
+        .from('products')
+        .select('id')
+        .eq('slug', candidateSlug)
+        .eq('is_active', true)
+        .maybeSingle();
+      if (matchedProduct?.id && UUID_REGEX.test(String(matchedProduct.id))) {
+        targetProductUuid = String(matchedProduct.id);
+      }
+    }
+
+    if (!targetProductUuid && !candidateSlug) {
+      throw new Error(
+        `Unable to identify product "${item.title}". Please refresh the page and try again.`
+      );
+    }
+
+    let rpcRes = await supabaseClient.rpc('place_cod_order_item_v2', {
       p_customer_name: cleanCustomer.fullName,
       p_customer_phone: cleanCustomer.phone,
       p_city: cleanCustomer.city,
       p_delivery_address: cleanCustomer.address,
       p_product_id: targetProductUuid,
+      p_product_slug: candidateSlug || null,
       p_offer_id: item.offerId,
       p_quantity: item.quantity,
     });
@@ -80,27 +102,36 @@ async function submitOrderViaSupabaseRpc(
     if (
       rpcRes.error &&
       (rpcRes.error.code === 'PGRST202' ||
-        rpcRes.error.message.includes('place_cod_order_item'))
+        rpcRes.error.message.includes('place_cod_order_item_v2'))
     ) {
-      rpcRes = await supabaseClient.rpc('place_cod_order', {
+      if (!targetProductUuid) {
+        throw new Error(
+          `Could not resolve product "${item.title}" in the database. Please run supabase/migrations/007_order_snapshots_and_attribution.sql in Supabase SQL Editor and try again.`
+        );
+      }
+
+      rpcRes = await supabaseClient.rpc('place_cod_order_item', {
         p_customer_name: cleanCustomer.fullName,
         p_customer_phone: cleanCustomer.phone,
         p_city: cleanCustomer.city,
         p_delivery_address: cleanCustomer.address,
+        p_product_id: targetProductUuid,
         p_offer_id: item.offerId,
         p_quantity: item.quantity,
       });
     }
 
+    if (
+      rpcRes.error &&
+      (rpcRes.error.code === 'PGRST202' ||
+        rpcRes.error.message.includes('place_cod_order_item'))
+    ) {
+      throw new Error(
+        'Database order function (place_cod_order_item) is not installed yet. Please run supabase/migrations/007_order_snapshots_and_attribution.sql in Supabase SQL Editor.'
+      );
+    }
+
     if (rpcRes.error) {
-      if (
-        rpcRes.error.code === 'PGRST202' ||
-        rpcRes.error.message.includes('place_cod_order')
-      ) {
-        throw new Error(
-          'Database order function (place_cod_order) is not installed yet. Please run the SQL setup script in Supabase SQL Editor.'
-        );
-      }
       throw new Error(
         rpcRes.error.message || 'Unable to place your order. Please try again.'
       );

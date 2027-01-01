@@ -146,10 +146,24 @@ export type OrderStatus =
   | 'Returned'
   | 'Cancelled';
 
+export interface OrderLineItemSnapshot {
+  product_id: string;
+  product_slug?: string | null;
+  product_title: string;
+  offer_id: string;
+  offer_label: string;
+  pieces_per_offer: number;
+  quantity: number;
+  total_pieces: number;
+  unit_price_pkr: number;
+  line_total_pkr: number;
+}
+
 export interface OrderRecord {
   id: string;
   order_number: string;
   product_id: string;
+  product_slug?: string | null;
   product_title: string;
   offer_id: string;
   offer_label: string;
@@ -158,6 +172,7 @@ export interface OrderRecord {
   total_pieces: number;
   unit_price_pkr: number;
   total_pkr: number;
+  line_items?: OrderLineItemSnapshot[] | null;
   customer_name: string;
   customer_phone: string;
   city: string;

@@ -19,17 +19,67 @@ import {
   getPerPieceBundlePrice,
   resolveOffersForProduct,
 } from '../data/catalog';
-import {
-  CUSTOMER_FAQS,
-  formatPkr,
-  PRODUCT_IMAGES,
-  PRODUCT_OFFERS,
-} from '../data/product';
+import { CUSTOMER_FAQS, formatPkr } from '../data/product';
 import { trackViewContent } from '../lib/metaPixel';
 import type { ProductOffer } from '../types/store';
 
+function ProductDetailSkeleton() {
+  return (
+    <div
+      id="top"
+      className="min-h-screen flex flex-col bg-white text-[#07234B] overflow-x-clip"
+    >
+      <Header />
+      <main
+        aria-busy="true"
+        aria-label="Loading product details"
+        className="flex-1 min-w-0 w-full"
+      >
+        <section className="max-w-[1140px] mx-auto px-4 sm:px-6 lg:px-8 pt-4 pb-10 md:py-10">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 md:gap-8 lg:gap-12 items-start animate-pulse">
+            <div className="min-w-0 lg:col-span-6 flex flex-col-reverse md:flex-row gap-3">
+              <div className="flex md:flex-col gap-2 md:w-[76px] shrink-0">
+                {[0, 1, 2, 3].map((i) => (
+                  <div
+                    key={i}
+                    className="w-12 h-12 md:w-full md:h-auto md:aspect-square rounded-md bg-[#F1F5F9] border border-[#E5E7EB]"
+                  />
+                ))}
+              </div>
+              <div className="flex-1 h-[240px] sm:h-[300px] md:h-[380px] lg:h-auto lg:aspect-square rounded-lg bg-[#F1F5F9] border border-[#E5E7EB]" />
+            </div>
+
+            <div className="min-w-0 lg:col-span-6 space-y-4">
+              <div className="hidden md:block h-3 w-44 rounded bg-[#F1F5F9]" />
+              <div className="h-8 w-4/5 rounded bg-[#E2E8F0]" />
+              <div className="h-4 w-24 rounded bg-[#F1F5F9]" />
+              <div className="h-4 w-3/4 rounded bg-[#F1F5F9]" />
+              <div className="h-9 w-36 rounded bg-[#E2E8F0]" />
+              <div className="space-y-2 pt-2">
+                <div className="h-3.5 w-2/3 rounded bg-[#F1F5F9]" />
+                <div className="h-3.5 w-1/2 rounded bg-[#F1F5F9]" />
+                <div className="h-3.5 w-3/5 rounded bg-[#F1F5F9]" />
+              </div>
+              <div className="grid grid-cols-2 gap-3 pt-4">
+                <div className="h-14 rounded-md bg-[#F1F5F9] border border-[#E5E7EB]" />
+                <div className="h-14 rounded-md bg-[#F1F5F9] border border-[#E5E7EB]" />
+              </div>
+              <div className="h-12 w-full rounded-md bg-[#E2E8F0]" />
+              <div className="h-11 w-full rounded-md bg-[#F1F5F9]" />
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  );
+}
+
 export function ProductDetailPage() {
   const { slug } = useParams<{ slug: string }>();
+  return <ProductDetailContent key={slug || '__missing__'} slug={slug} />;
+}
+
+function ProductDetailContent({ slug }: { slug?: string }) {
   const {
     products,
     catalogLoading,
@@ -51,10 +101,8 @@ export function ProductDetailPage() {
   } = useStore();
 
   const product = useMemo(() => {
-    if (slug) {
-      return products.find((p) => p.slug === slug);
-    }
-    return products[0];
+    if (!slug) return null;
+    return products.find((p) => p.slug === slug) ?? null;
   }, [products, slug]);
 
   const [activeImageIndex, setActiveImageIndex] = useState(0);
@@ -64,15 +112,11 @@ export function ProductDetailPage() {
   const trackedSlugRef = useRef<string | null>(null);
 
   useEffect(() => {
-    setActiveImageIndex(0);
-    setSelectedOfferId('single');
-    setPieceQuantity(1);
-    setJustAdded(false);
     window.scrollTo({ top: 0 });
-  }, [slug]);
+  }, []);
 
   const offers = useMemo(() => {
-    if (!product) return PRODUCT_OFFERS;
+    if (!product) return [];
     return resolveOffersForProduct(product);
   }, [product]);
 
@@ -81,7 +125,7 @@ export function ProductDetailPage() {
     offers.find((o) => o.id === selectedOfferId) || singleOffer;
 
   useEffect(() => {
-    if (!product) return;
+    if (catalogLoading || !product || !singleOffer) return;
     document.title = `${product.title} | EaseFinds.pk`;
     if (trackedSlugRef.current !== product.slug) {
       trackedSlugRef.current = product.slug;
@@ -92,7 +136,7 @@ export function ProductDetailPage() {
         valuePkr: singleOffer.pricePkr,
       });
     }
-  }, [product, singleOffer.pricePkr]);
+  }, [catalogLoading, product, singleOffer]);
 
   const relatedProducts = useMemo(() => {
     if (!product) return [];
@@ -109,7 +153,12 @@ export function ProductDetailPage() {
     return [...sameCategory, ...others].slice(0, 4);
   }, [products, product]);
 
-  if (!product && !catalogLoading) {
+  // Never flash a different/default product (e.g. Water Dispenser) while resolving the slug
+  if (catalogLoading) {
+    return <ProductDetailSkeleton />;
+  }
+
+  if (!product || !singleOffer || !selectedOffer) {
     return (
       <div className="min-h-screen flex flex-col bg-white text-[#07234B]">
         <Header />
@@ -132,7 +181,7 @@ export function ProductDetailPage() {
     );
   }
 
-  const activeProduct = product ?? products[0];
+  const activeProduct = product;
   const perPieceBundlePrice = getPerPieceBundlePrice(activeProduct);
   const effectiveUnitPrice =
     pieceQuantity > 1 ? perPieceBundlePrice : singleOffer.pricePkr;
@@ -150,7 +199,7 @@ export function ProductDetailPage() {
   const galleryImages =
     activeProduct.images && activeProduct.images.length > 0
       ? activeProduct.images
-      : PRODUCT_IMAGES;
+      : [];
 
   const descriptionParagraphs = activeProduct.description
     ? activeProduct.description

@@ -56,6 +56,18 @@ const PRODUCT_EXTENDED_COLUMNS =
 const PRODUCT_BASE_COLUMNS =
   'id, slug, title, tagline, description, features, specifications, box_contents, how_to_use, compatibility, images, offers, price_single_pkr, price_bundle_pkr, bundle_savings_pkr, is_active, created_at, updated_at';
 
+const ORDER_EXTENDED_COLUMNS =
+  'id, order_number, product_id, product_slug, product_title, offer_id, offer_label, pieces_per_offer, quantity, total_pieces, unit_price_pkr, total_pkr, line_items, customer_name, customer_phone, city, delivery_address, payment_method, status, created_at, updated_at';
+
+const ORDER_LEGACY_COLUMNS =
+  'id, order_number, product_id, product_title, offer_id, offer_label, pieces_per_offer, quantity, total_pieces, unit_price_pkr, total_pkr, customer_name, customer_phone, city, delivery_address, payment_method, status, created_at, updated_at';
+
+const OVERVIEW_ORDER_EXTENDED_COLUMNS =
+  'id, order_number, product_id, product_slug, product_title, offer_label, quantity, total_pieces, total_pkr, line_items, customer_name, customer_phone, city, status, created_at';
+
+const OVERVIEW_ORDER_LEGACY_COLUMNS =
+  'id, order_number, product_title, offer_label, quantity, total_pieces, total_pkr, customer_name, customer_phone, city, status, created_at';
+
 function generateOrderNumber(): string {
   const datePart = new Date().toISOString().slice(2, 10).replace(/-/g, '');
   const randomPart = crypto.randomInt(1000, 9999);
@@ -992,8 +1004,8 @@ export function createApiApp(): express.Express {
 
       if (!shouldFallbackToRpc) {
         const dbProducts = (productsRes.data || []) as ProductDbRow[];
-        const defaultProduct = dbProducts[0] || null;
-        const rowsToInsert = [];
+        const rowsToInsert: Array<Record<string, unknown>> = [];
+        const legacyRowsToInsert: Array<Record<string, unknown>> = [];
         let grandTotalPkr = 0;
         let totalPiecesOrdered = 0;
         const orderedProductIds: string[] = [];
@@ -1010,7 +1022,11 @@ export function createApiApp(): express.Express {
             product = dbProducts.find((p) => p.slug === item.slug) || null;
           }
           if (!product && !item.productId && !item.slug) {
-            product = defaultProduct;
+            res.status(400).json({
+              error:
+                'Selected product could not be identified. Please refresh the page and try again.',
+            });
+            return;
           }
 
           // If user hasn't seeded migration 003 yet, ensure fallback catalog item exists cleanly in products
@@ -1083,7 +1099,20 @@ export function createApiApp(): express.Express {
             item_price: Math.round(matchedOffer.pricePkr / matchedOffer.pieces),
           });
 
-          rowsToInsert.push({
+          const lineItemSnapshot = {
+            product_id: product.id,
+            product_slug: product.slug,
+            product_title: product.title,
+            offer_id: matchedOffer.id,
+            offer_label: matchedOffer.label,
+            pieces_per_offer: matchedOffer.pieces,
+            quantity: item.quantity,
+            total_pieces: linePieces,
+            unit_price_pkr: matchedOffer.pricePkr,
+            line_total_pkr: lineTotal,
+          };
+
+          const baseRow = {
             order_number: generateOrderNumber(),
             product_id: product.id,
             product_title: product.title,
@@ -1100,13 +1129,29 @@ export function createApiApp(): express.Express {
             delivery_address: address,
             payment_method: 'cash_on_delivery',
             status: 'New',
+          };
+
+          legacyRowsToInsert.push(baseRow);
+          rowsToInsert.push({
+            ...baseRow,
+            product_slug: product.slug,
+            line_items: [lineItemSnapshot],
           });
         }
 
-        const { data: insertedOrders, error: insertError } = await activeAdminClient
+        let insertRes = await activeAdminClient
           .from('orders')
           .insert(rowsToInsert)
           .select('id, order_number, total_pkr, created_at');
+
+        if (insertRes.error && isUndefinedColumnError(insertRes.error)) {
+          insertRes = await activeAdminClient
+            .from('orders')
+            .insert(legacyRowsToInsert)
+            .select('id, order_number, total_pkr, created_at');
+        }
+
+        const { data: insertedOrders, error: insertError } = insertRes;
 
         if (insertError && isPermissionOrRlsError(insertError)) {
           shouldFallbackToRpc = true;
@@ -1126,9 +1171,9 @@ export function createApiApp(): express.Express {
             await sendMetaCapiPurchaseEvent({
               eventId: metaEventId,
               orderReference,
-              productId: orderedProductIds[0] || defaultProduct?.id || 'automatic-water-dispenser-pump',
+              productId: orderedProductIds[0] || 'easefinds-order',
               productIds: orderedProductIds,
-              productTitle: orderedTitles.join(', '),
+              productTitle: orderedTitles.join(', ') || 'EaseFinds.pk Order',
               totalPkr: grandTotalPkr,
               totalPieces: totalPiecesOrdered,
               contents: metaContents,
@@ -1152,7 +1197,7 @@ export function createApiApp(): express.Express {
       }
     }
 
-    // Path B: Validated SECURITY DEFINER Postgres RPC (place_cod_order_item -> fallback place_cod_order)
+    // Path B: Validated SECURITY DEFINER Postgres RPC (place_cod_order_item_v2 -> place_cod_order_item)
     const rpcClient = activePublicClient || activeAdminClient;
     const orderReferences: string[] = [];
     let grandTotalPkr = 0;
@@ -1160,17 +1205,42 @@ export function createApiApp(): express.Express {
     let placedAtIso = new Date().toISOString();
     const rpcProductIds: string[] = [];
     const rpcProductTitles: string[] = [];
+    const rpcMetaContents: Array<{ id: string; quantity: number; item_price: number }> = [];
 
     for (const item of cleanItems) {
-      const targetUuid =
+      const candidateSlug =
+        item.slug?.trim() ||
+        (item.productId && !UUID_REGEX.test(item.productId) ? item.productId.trim() : '');
+      let targetUuid =
         item.productId && UUID_REGEX.test(item.productId) ? item.productId : null;
 
-      let rpcRes = await rpcClient!.rpc('place_cod_order_item', {
+      if (!targetUuid && candidateSlug && rpcClient) {
+        const { data: matchedProduct } = await rpcClient
+          .from('products')
+          .select('id')
+          .eq('slug', candidateSlug)
+          .eq('is_active', true)
+          .maybeSingle();
+        if (matchedProduct?.id && UUID_REGEX.test(String(matchedProduct.id))) {
+          targetUuid = String(matchedProduct.id);
+        }
+      }
+
+      if (!targetUuid && !candidateSlug) {
+        res.status(400).json({
+          error:
+            'Selected product could not be identified. Please refresh the page and try again.',
+        });
+        return;
+      }
+
+      let rpcRes = await rpcClient!.rpc('place_cod_order_item_v2', {
         p_customer_name: fullName,
         p_customer_phone: phone,
         p_city: city,
         p_delivery_address: address,
         p_product_id: targetUuid,
+        p_product_slug: candidateSlug || null,
         p_offer_id: item.offerId,
         p_quantity: item.quantity,
       });
@@ -1178,13 +1248,21 @@ export function createApiApp(): express.Express {
       if (
         rpcRes.error &&
         (rpcRes.error.code === 'PGRST202' ||
-          (rpcRes.error.message || '').includes('place_cod_order_item'))
+          (rpcRes.error.message || '').includes('place_cod_order_item_v2'))
       ) {
-        rpcRes = await rpcClient!.rpc('place_cod_order', {
+        if (!targetUuid) {
+          res.status(503).json({
+            error:
+              'Order attribution setup is incomplete: please run supabase/migrations/007_order_snapshots_and_attribution.sql in Supabase SQL Editor.',
+          });
+          return;
+        }
+        rpcRes = await rpcClient!.rpc('place_cod_order_item', {
           p_customer_name: fullName,
           p_customer_phone: phone,
           p_city: city,
           p_delivery_address: address,
+          p_product_id: targetUuid,
           p_offer_id: item.offerId,
           p_quantity: item.quantity,
         });
@@ -1192,10 +1270,10 @@ export function createApiApp(): express.Express {
 
       if (rpcRes.error) {
         const msg = rpcRes.error.message || '';
-        if (msg.includes('place_cod_order') || rpcRes.error.code === 'PGRST202') {
+        if (msg.includes('place_cod_order_item') || rpcRes.error.code === 'PGRST202') {
           res.status(503).json({
             error:
-              'Order placement setup is incomplete: either run supabase/schema.sql in Supabase SQL Editor or check SUPABASE_SERVICE_ROLE_KEY in environment variables.',
+              'Order placement setup is incomplete: please run supabase/migrations/007_order_snapshots_and_attribution.sql in Supabase SQL Editor or check SUPABASE_SERVICE_ROLE_KEY in environment variables.',
           });
           return;
         }
@@ -1209,6 +1287,7 @@ export function createApiApp(): express.Express {
         order_number?: string;
         product_id?: string;
         product_title?: string;
+        total_pieces?: number;
         total_pkr?: number;
         created_at?: string;
       } | null;
@@ -1218,15 +1297,26 @@ export function createApiApp(): express.Express {
         return;
       }
 
+      const lineTotal = Number(record.total_pkr || 0);
+      const linePieces = Math.max(
+        1,
+        Number(record.total_pieces || (item.offerId === 'bundle-2' ? 2 : 1) * item.quantity)
+      );
+
       orderReferences.push(record.order_number);
-      grandTotalPkr += Number(record.total_pkr || 0);
-      totalPiecesOrdered += (item.offerId === 'bundle-2' ? 2 : 1) * item.quantity;
+      grandTotalPkr += lineTotal;
+      totalPiecesOrdered += linePieces;
       if (record.product_id && !rpcProductIds.includes(record.product_id)) {
         rpcProductIds.push(record.product_id);
       }
       if (record.product_title && !rpcProductTitles.includes(record.product_title)) {
         rpcProductTitles.push(record.product_title);
       }
+      rpcMetaContents.push({
+        id: record.product_id || targetUuid || candidateSlug || 'easefinds-order',
+        quantity: linePieces,
+        item_price: Math.round(lineTotal / linePieces),
+      });
       if (record.created_at) {
         placedAtIso = record.created_at;
       }
@@ -1239,14 +1329,15 @@ export function createApiApp(): express.Express {
       await sendMetaCapiPurchaseEvent({
         eventId: metaEventId,
         orderReference,
-        productId: rpcProductIds[0] || 'automatic-water-dispenser-pump',
+        productId: rpcProductIds[0] || 'easefinds-order',
         productIds: rpcProductIds.length > 0 ? rpcProductIds : undefined,
         productTitle:
           rpcProductTitles.length > 0
             ? rpcProductTitles.join(', ')
-            : 'Automatic Water Dispenser Pump',
+            : 'EaseFinds.pk Order',
         totalPkr: grandTotalPkr,
         totalPieces: totalPiecesOrdered,
+        contents: rpcMetaContents.length > 0 ? rpcMetaContents : undefined,
         customer: { fullName, phone, city },
         req,
       });
@@ -1312,34 +1403,40 @@ export function createApiApp(): express.Express {
 
     for (const db of clients) {
       try {
-        const [{ count: totalCount, error: countError }, ordersResult] = await Promise.all([
-          db.from('orders').select('id', { count: 'exact', head: true }),
-          (() => {
-            let query = db
-              .from('orders')
-              .select(
-                'id, order_number, product_id, product_title, offer_id, offer_label, pieces_per_offer, quantity, total_pieces, unit_price_pkr, total_pkr, customer_name, customer_phone, city, delivery_address, payment_method, status, created_at, updated_at'
-              )
-              .order('created_at', { ascending: false })
-              .limit(300);
+        const buildOrdersQuery = (columns: string) => {
+          let query = db
+            .from('orders')
+            .select(columns)
+            .order('created_at', { ascending: false })
+            .limit(300);
 
-            if (
-              statusParam &&
-              statusParam !== 'all' &&
-              VALID_ORDER_STATUSES.includes(statusParam as OrderStatus)
-            ) {
-              query = query.eq('status', statusParam);
-            }
+          if (
+            statusParam &&
+            statusParam !== 'all' &&
+            VALID_ORDER_STATUSES.includes(statusParam as OrderStatus)
+          ) {
+            query = query.eq('status', statusParam);
+          }
 
-            if (safeQ) {
-              query = query.or(
-                `customer_name.ilike.%${safeQ}%,customer_phone.ilike.%${safeQ}%,order_number.ilike.%${safeQ}%`
-              );
-            }
+          if (safeQ) {
+            query = query.or(
+              `customer_name.ilike.%${safeQ}%,customer_phone.ilike.%${safeQ}%,order_number.ilike.%${safeQ}%`
+            );
+          }
 
-            return query;
-          })(),
-        ]);
+          return query;
+        };
+
+        const [{ count: totalCount, error: countError }, initialOrdersResult] =
+          await Promise.all([
+            db.from('orders').select('id', { count: 'exact', head: true }),
+            buildOrdersQuery(ORDER_EXTENDED_COLUMNS),
+          ]);
+
+        let ordersResult = initialOrdersResult;
+        if (ordersResult.error && isUndefinedColumnError(ordersResult.error)) {
+          ordersResult = await buildOrdersQuery(ORDER_LEGACY_COLUMNS);
+        }
 
         if (!ordersResult.error) {
           let resolvedTotal = totalCount;
@@ -1407,17 +1504,29 @@ export function createApiApp(): express.Express {
             .eq('id', id)
             .maybeSingle();
 
-          const { data: updated, error } = await db
+          let updateRes = await db
             .from('orders')
             .update({
               status: nextStatus,
               updated_at: new Date().toISOString(),
             })
             .eq('id', id)
-            .select(
-              'id, order_number, product_id, product_title, offer_id, offer_label, pieces_per_offer, quantity, total_pieces, unit_price_pkr, total_pkr, customer_name, customer_phone, city, delivery_address, payment_method, status, created_at, updated_at'
-            )
+            .select(ORDER_EXTENDED_COLUMNS)
             .maybeSingle();
+
+          if (updateRes.error && isUndefinedColumnError(updateRes.error)) {
+            updateRes = await db
+              .from('orders')
+              .update({
+                status: nextStatus,
+                updated_at: new Date().toISOString(),
+              })
+              .eq('id', id)
+              .select(ORDER_LEGACY_COLUMNS)
+              .maybeSingle();
+          }
+
+          const { data: updated, error } = updateRes;
 
           if (error) {
             lastErrorMessage = `Failed to update order status (${error.message}).`;
@@ -1701,7 +1810,7 @@ export function createApiApp(): express.Express {
 
     for (const db of clients) {
       try {
-        const [totalRes, newRes, deliveredRes, recentRes] = await Promise.all([
+        const [totalRes, newRes, deliveredRes, initialRecentRes] = await Promise.all([
           db.from('orders').select('id', { count: 'exact', head: true }),
           db
             .from('orders')
@@ -1713,12 +1822,22 @@ export function createApiApp(): express.Express {
             .eq('status', 'Delivered'),
           db
             .from('orders')
-            .select(
-              'id, order_number, product_title, offer_label, quantity, total_pieces, total_pkr, customer_name, customer_phone, city, status, created_at'
-            )
+            .select(OVERVIEW_ORDER_EXTENDED_COLUMNS)
             .order('created_at', { ascending: false })
             .limit(5),
         ]);
+
+        let recentRes: {
+          data: unknown;
+          error: { code?: string; message?: string } | null;
+        } = initialRecentRes;
+        if (recentRes.error && isUndefinedColumnError(recentRes.error)) {
+          recentRes = await db
+            .from('orders')
+            .select(OVERVIEW_ORDER_LEGACY_COLUMNS)
+            .order('created_at', { ascending: false })
+            .limit(5);
+        }
 
         if (!totalRes.error && !newRes.error && !deliveredRes.error && !recentRes.error) {
           res.json({
@@ -1736,9 +1855,7 @@ export function createApiApp(): express.Express {
           recentRes.error
             ? db
                 .from('orders')
-                .select(
-                  'id, order_number, product_title, offer_label, quantity, total_pieces, total_pkr, customer_name, customer_phone, city, status, created_at'
-                )
+                .select(OVERVIEW_ORDER_LEGACY_COLUMNS)
                 .order('created_at', { ascending: false })
                 .limit(5)
             : Promise.resolve(recentRes),

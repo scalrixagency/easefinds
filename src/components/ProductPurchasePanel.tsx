@@ -78,13 +78,7 @@ export function ProductPurchasePanel({
     ? unbundledTotal
     : null;
   const highlightsToRender =
-    keyHighlights && keyHighlights.length > 0
-      ? keyHighlights.slice(0, 3)
-      : [
-          'One-touch automatic electric dispensing',
-          '1200mAh USB rechargeable battery',
-          'Fits 19L & suitable 11L / 15L bottles',
-        ];
+    keyHighlights && keyHighlights.length > 0 ? keyHighlights.slice(0, 3) : [];
 
   return (
     <div className="flex flex-col min-w-0 w-full">
@@ -179,17 +173,19 @@ export function ProductPurchasePanel({
       </div>
 
       {/* 3 Concise Key Benefits / Details visible immediately above the fold */}
-      <ul
-        aria-label="Key product highlights"
-        className="mt-2.5 md:mt-4 flex flex-col gap-1 text-xs md:text-[13px] text-[#334155] min-w-0"
-      >
-        {highlightsToRender.map((highlight, idx) => (
-          <li key={`${highlight}-${idx}`} className="flex items-start gap-1.5 min-w-0">
-            <Check className="w-3.5 h-3.5 text-[#008B8B] shrink-0 mt-0.5" aria-hidden="true" />
-            <span className="min-w-0 break-words">{highlight}</span>
-          </li>
-        ))}
-      </ul>
+      {highlightsToRender.length > 0 && (
+        <ul
+          aria-label="Key product highlights"
+          className="mt-2.5 md:mt-4 flex flex-col gap-1 text-xs md:text-[13px] text-[#334155] min-w-0"
+        >
+          {highlightsToRender.map((highlight, idx) => (
+            <li key={`${highlight}-${idx}`} className="flex items-start gap-1.5 min-w-0">
+              <Check className="w-3.5 h-3.5 text-[#008B8B] shrink-0 mt-0.5" aria-hidden="true" />
+              <span className="min-w-0 break-words">{highlight}</span>
+            </li>
+          ))}
+        </ul>
+      )}
 
       <div className="my-3 md:my-5 border-t border-[#E5E7EB]" />
 

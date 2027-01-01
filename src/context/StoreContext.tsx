@@ -395,10 +395,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           : 1500;
 
       const contentIds = Array.from(
-        new Set(orderedItems.map((i) => i.productId || i.slug || 'automatic-water-dispenser-pump'))
+        new Set(orderedItems.map((i) => i.productId || i.slug || 'easefinds-order'))
       );
       const contents = orderedItems.map((i) => ({
-        id: i.productId || i.slug || 'automatic-water-dispenser-pump',
+        id: i.productId || i.slug || 'easefinds-order',
         quantity: i.quantity,
         item_price: i.unitPricePkr,
       }));
@@ -411,7 +411,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       trackPurchase({
         eventId: confirmation.metaEventId || fallbackEventId,
         orderId: confirmation.orderReference,
-        contentId: contentIds[0] || 'automatic-water-dispenser-pump',
+        contentId: contentIds[0] || 'easefinds-order',
         contentIds,
         contentName: orderedItems.map((i) => i.title).join(', ') || 'EaseFinds.pk Order',
         quantity: Math.max(1, totalPiecesOrdered),

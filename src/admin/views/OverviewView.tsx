@@ -24,11 +24,13 @@ interface OverviewResponse {
       OrderRecord,
       | 'id'
       | 'order_number'
+      | 'product_slug'
       | 'product_title'
       | 'offer_label'
       | 'quantity'
       | 'total_pieces'
       | 'total_pkr'
+      | 'line_items'
       | 'customer_name'
       | 'customer_phone'
       | 'city'
@@ -43,7 +45,12 @@ async function fetchOverviewDirectFromSupabase(): Promise<OverviewResponse> {
     throw new Error('Supabase client is not configured.');
   }
 
-  const [totalRes, newRes, deliveredRes, recentRes] = await Promise.all([
+  const EXTENDED_RECENT_COLS =
+    'id, order_number, product_slug, product_title, offer_label, quantity, total_pieces, total_pkr, line_items, customer_name, customer_phone, city, status, created_at';
+  const LEGACY_RECENT_COLS =
+    'id, order_number, product_title, offer_label, quantity, total_pieces, total_pkr, customer_name, customer_phone, city, status, created_at';
+
+  const [totalRes, newRes, deliveredRes, initialRecentRes] = await Promise.all([
     supabaseClient.from('orders').select('id', { count: 'exact', head: true }),
     supabaseClient
       .from('orders')
@@ -55,12 +62,27 @@ async function fetchOverviewDirectFromSupabase(): Promise<OverviewResponse> {
       .eq('status', 'Delivered'),
     supabaseClient
       .from('orders')
-      .select(
-        'id, order_number, product_title, offer_label, quantity, total_pieces, total_pkr, customer_name, customer_phone, city, status, created_at'
-      )
+      .select(EXTENDED_RECENT_COLS)
       .order('created_at', { ascending: false })
       .limit(5),
   ]);
+
+  let recentRes: {
+    data: unknown;
+    error: { code?: string; message?: string } | null;
+  } = initialRecentRes;
+  if (
+    recentRes.error &&
+    (recentRes.error.code === '42703' ||
+      recentRes.error.code === 'PGRST204' ||
+      (recentRes.error.message || '').toLowerCase().includes('does not exist'))
+  ) {
+    recentRes = await supabaseClient
+      .from('orders')
+      .select(LEGACY_RECENT_COLS)
+      .order('created_at', { ascending: false })
+      .limit(5);
+  }
 
   if (totalRes.error || newRes.error || deliveredRes.error || recentRes.error) {
     throw new Error(
@@ -250,7 +272,7 @@ export function OverviewView() {
                   <th className="py-3 px-4">Order ID</th>
                   <th className="py-3 px-4">Customer</th>
                   <th className="py-3 px-4">City</th>
-                  <th className="py-3 px-4">Quantity</th>
+                  <th className="py-3 px-4">Product &amp; Qty</th>
                   <th className="py-3 px-4 text-right">Amount</th>
                   <th className="py-3 px-4">Status</th>
                   <th className="py-3 px-4">Date</th>
@@ -274,7 +296,30 @@ export function OverviewView() {
                       {order.city}
                     </td>
                     <td className="py-3 px-4 text-[#07234B] whitespace-nowrap">
-                      {order.offer_label} × {order.quantity}
+                      {Array.isArray(order.line_items) && order.line_items.length > 0 ? (
+                        <div className="space-y-0.5">
+                          {order.line_items.map((item, idx) => (
+                            <div key={`${item.product_id || idx}-${item.offer_id || idx}`}>
+                              <span className="font-medium block">
+                                {item.product_title || order.product_title || 'Legacy Product'}
+                              </span>
+                              <span className="text-xs text-[#64748B]">
+                                {item.offer_label || order.offer_label || '1 Piece'} ×{' '}
+                                {item.quantity ?? order.quantity}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <>
+                          <span className="font-medium block">
+                            {order.product_title || 'Legacy Product'}
+                          </span>
+                          <span className="text-xs text-[#64748B]">
+                            {order.offer_label || '1 Piece'} × {order.quantity}
+                          </span>
+                        </>
+                      )}
                     </td>
                     <td className="py-3 px-4 text-right font-semibold text-[#07234B] tabular-nums whitespace-nowrap">
                       {formatPkr(order.total_pkr)}

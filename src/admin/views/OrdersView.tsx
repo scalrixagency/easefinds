@@ -24,6 +24,19 @@ const ALL_STATUSES: OrderStatus[] = [
   'Cancelled',
 ];
 
+const ORDER_EXTENDED_COLUMNS =
+  'id, order_number, product_id, product_slug, product_title, offer_id, offer_label, pieces_per_offer, quantity, total_pieces, unit_price_pkr, total_pkr, line_items, customer_name, customer_phone, city, delivery_address, payment_method, status, created_at, updated_at';
+
+const ORDER_LEGACY_COLUMNS =
+  'id, order_number, product_id, product_title, offer_id, offer_label, pieces_per_offer, quantity, total_pieces, unit_price_pkr, total_pkr, customer_name, customer_phone, city, delivery_address, payment_method, status, created_at, updated_at';
+
+function isMissingColumnError(err: { code?: string; message?: string } | null): boolean {
+  if (!err) return false;
+  if (err.code === '42703' || err.code === 'PGRST204') return true;
+  const msg = (err.message || '').toLowerCase();
+  return msg.includes('column') && msg.includes('does not exist');
+}
+
 async function fetchOrdersDirectFromSupabase(
   searchQ: string,
   statusFilter: string
@@ -34,30 +47,35 @@ async function fetchOrdersDirectFromSupabase(
 
   const safeQ = searchQ.replace(/[,().*%\\]/g, '').trim().slice(0, 60);
 
-  const [{ count: totalCount, error: countError }, listRes] = await Promise.all([
+  const runOrdersQuery = (columns: string) => {
+    let query = supabaseClient!
+      .from('orders')
+      .select(columns)
+      .order('created_at', { ascending: false })
+      .limit(300);
+
+    if (statusFilter !== 'all') {
+      query = query.eq('status', statusFilter);
+    }
+
+    if (safeQ) {
+      query = query.or(
+        `customer_name.ilike.%${safeQ}%,customer_phone.ilike.%${safeQ}%,order_number.ilike.%${safeQ}%`
+      );
+    }
+
+    return query;
+  };
+
+  const [{ count: totalCount, error: countError }, initialListRes] = await Promise.all([
     supabaseClient.from('orders').select('id', { count: 'exact', head: true }),
-    (() => {
-      let query = supabaseClient
-        .from('orders')
-        .select(
-          'id, order_number, product_id, product_title, offer_id, offer_label, pieces_per_offer, quantity, total_pieces, unit_price_pkr, total_pkr, customer_name, customer_phone, city, delivery_address, payment_method, status, created_at, updated_at'
-        )
-        .order('created_at', { ascending: false })
-        .limit(300);
-
-      if (statusFilter !== 'all') {
-        query = query.eq('status', statusFilter);
-      }
-
-      if (safeQ) {
-        query = query.or(
-          `customer_name.ilike.%${safeQ}%,customer_phone.ilike.%${safeQ}%,order_number.ilike.%${safeQ}%`
-        );
-      }
-
-      return query;
-    })(),
+    runOrdersQuery(ORDER_EXTENDED_COLUMNS),
   ]);
+
+  let listRes = initialListRes;
+  if (listRes.error && isMissingColumnError(listRes.error)) {
+    listRes = await runOrdersQuery(ORDER_LEGACY_COLUMNS);
+  }
 
   if (listRes.error) {
     throw new Error(
@@ -65,12 +83,13 @@ async function fetchOrdersDirectFromSupabase(
     );
   }
 
+  const rows = (listRes.data || []) as unknown as OrderRecord[];
   return {
-    orders: (listRes.data || []) as OrderRecord[],
+    orders: rows,
     totalCount:
       !countError && typeof totalCount === 'number'
         ? totalCount
-        : (listRes.data || []).length,
+        : rows.length,
   };
 }
 
@@ -141,16 +160,22 @@ export function OrdersView() {
         updatedOrder = res.order;
       } catch (apiErr) {
         if (shouldFallbackToDirectSupabase(apiErr) && supabaseClient) {
-          const { data, error: sbErr } = await supabaseClient
+          let sbRes = await supabaseClient
             .from('orders')
             .update({ status: nextStatus, updated_at: new Date().toISOString() })
             .eq('id', orderId)
-            .select(
-              'id, order_number, product_id, product_title, offer_id, offer_label, pieces_per_offer, quantity, total_pieces, unit_price_pkr, total_pkr, customer_name, customer_phone, city, delivery_address, payment_method, status, created_at, updated_at'
-            )
+            .select(ORDER_EXTENDED_COLUMNS)
             .single();
-          if (sbErr) throw new Error(sbErr.message);
-          updatedOrder = data as OrderRecord;
+          if (sbRes.error && isMissingColumnError(sbRes.error)) {
+            sbRes = await supabaseClient
+              .from('orders')
+              .update({ status: nextStatus, updated_at: new Date().toISOString() })
+              .eq('id', orderId)
+              .select(ORDER_LEGACY_COLUMNS)
+              .single();
+          }
+          if (sbRes.error) throw new Error(sbRes.error.message);
+          updatedOrder = sbRes.data as OrderRecord;
         } else {
           throw apiErr;
         }
@@ -332,13 +357,33 @@ export function OrdersView() {
                       {order.delivery_address}
                     </td>
                     <td className="py-3.5 px-4 text-[#07234B] whitespace-nowrap align-top">
-                      <span className="font-medium block">
-                        {order.product_title}
-                      </span>
-                      <span className="text-xs text-[#475569] tabular-nums">
-                        {order.offer_label} × {order.quantity} ({order.total_pieces}{' '}
-                        {order.total_pieces === 1 ? 'pc' : 'pcs'})
-                      </span>
+                      {Array.isArray(order.line_items) && order.line_items.length > 0 ? (
+                        <div className="space-y-1">
+                          {order.line_items.map((item, idx) => (
+                            <div key={`${item.product_id || idx}-${item.offer_id || idx}`}>
+                              <span className="font-medium block">
+                                {item.product_title || order.product_title || 'Legacy Product'}
+                              </span>
+                              <span className="text-xs text-[#475569] tabular-nums block">
+                                {item.offer_label || order.offer_label || '1 Piece'} ×{' '}
+                                {item.quantity ?? order.quantity} (
+                                {item.total_pieces ?? order.total_pieces}{' '}
+                                {(item.total_pieces ?? order.total_pieces) === 1 ? 'pc' : 'pcs'})
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <>
+                          <span className="font-medium block">
+                            {order.product_title || 'Legacy Product'}
+                          </span>
+                          <span className="text-xs text-[#475569] tabular-nums">
+                            {order.offer_label || '1 Piece'} × {order.quantity} (
+                            {order.total_pieces} {order.total_pieces === 1 ? 'pc' : 'pcs'})
+                          </span>
+                        </>
+                      )}
                     </td>
                     <td className="py-3.5 px-4 text-right font-semibold text-[#07234B] tabular-nums whitespace-nowrap align-top">
                       {formatPkr(order.total_pkr)}

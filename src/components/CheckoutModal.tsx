@@ -105,12 +105,15 @@ export function CheckoutModal({
       const qty = Math.max(1, Math.round(item.quantity));
       const bundles = Math.floor(qty / 2);
       const singles = qty % 2;
+      const lowerLabel = (item.offerLabel || '').toLowerCase();
+      const isPair = lowerLabel.includes('pair');
+      const isSet = lowerLabel.includes('set');
 
       if (bundles > 0) {
         apiItems.push({
           ...item,
           offerId: 'bundle-2',
-          offerLabel: '2 Pieces',
+          offerLabel: isPair ? '2 Pairs' : isSet ? '2 Sets' : '2 Pieces',
           quantity: bundles,
         });
       }
@@ -118,7 +121,7 @@ export function CheckoutModal({
         apiItems.push({
           ...item,
           offerId: 'single',
-          offerLabel: '1 Piece',
+          offerLabel: isPair ? '1 Pair' : isSet ? '1 Set' : '1 Piece',
           quantity: singles,
         });
       }
@@ -327,7 +330,7 @@ export function CheckoutModal({
               <ul className="space-y-2">
                 {items.map((item) => (
                   <li
-                    key={`${item.productId || 'default'}-${item.offerId}`}
+                    key={`${item.productId || item.slug || item.title}-${item.offerId}`}
                     className="flex items-center justify-between gap-3 text-sm"
                   >
                     <div className="text-[#475569] min-w-0">
