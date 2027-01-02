@@ -195,6 +195,12 @@ async function sendMetaCapiPayload(payload: {
   }
 }
 
+function normalizeMetaPurchaseValue(value: number): number {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric) || numeric <= 0) return 0;
+  return Number(numeric.toFixed(2));
+}
+
 export async function sendMetaCapiPurchaseEvent(params: {
   eventId: string;
   orderReference: string;
@@ -203,6 +209,7 @@ export async function sendMetaCapiPurchaseEvent(params: {
   productTitle: string;
   totalPkr: number;
   totalPieces: number;
+  currency?: 'PKR';
   contents?: MetaCapiContentItem[];
   customer: {
     fullName: string;
@@ -211,16 +218,21 @@ export async function sendMetaCapiPurchaseEvent(params: {
   };
   req?: Request;
 }): Promise<MetaCapiResult> {
-  const safePieces = Math.max(1, Math.round(params.totalPieces));
-  const safeTotalPkr = Math.max(0, Math.round(params.totalPkr));
-  const unitPrice = Math.round(safeTotalPkr / safePieces);
+  const safePieces = Math.max(1, Math.round(Number(params.totalPieces || 1)));
+  const safeTotalPkr = normalizeMetaPurchaseValue(params.totalPkr);
+  const unitPrice = normalizeMetaPurchaseValue(safeTotalPkr / safePieces);
+  const resolvedCurrency = params.currency === 'PKR' ? 'PKR' : 'PKR';
   const resolvedContentIds =
     params.productIds && params.productIds.length > 0
       ? params.productIds
       : [params.productId || 'easefinds-order'];
   const resolvedContents =
     params.contents && params.contents.length > 0
-      ? params.contents
+      ? params.contents.map((item) => ({
+          id: item.id,
+          quantity: Math.max(1, Math.round(Number(item.quantity || 1))),
+          item_price: normalizeMetaPurchaseValue(item.item_price),
+        }))
       : [
           {
             id: params.productId || 'easefinds-order',
@@ -243,7 +255,7 @@ export async function sendMetaCapiPurchaseEvent(params: {
       req: params.req,
     }),
     custom_data: {
-      currency: 'PKR',
+      currency: resolvedCurrency,
       value: safeTotalPkr,
       order_id: params.orderReference,
       content_type: 'product',

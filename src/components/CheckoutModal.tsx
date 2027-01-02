@@ -135,21 +135,29 @@ export function CheckoutModal({
     try {
       const result = await submitOrder(formData, apiItems.length > 0 ? apiItems : items);
       const confirmedDeliveryFee =
-        typeof result.deliveryFeePkr === 'number'
-          ? result.deliveryFeePkr
-          : deliveryFeePkr;
+        typeof result.deliveryFeePkr === 'number' &&
+        Number.isFinite(result.deliveryFeePkr) &&
+        result.deliveryFeePkr >= 0
+          ? Number(result.deliveryFeePkr.toFixed(2))
+          : Number(Math.max(0, deliveryFeePkr).toFixed(2));
       const confirmedSubtotal =
-        typeof result.subtotalPkr === 'number'
-          ? result.subtotalPkr
-          : subtotalPkr;
+        typeof result.subtotalPkr === 'number' &&
+        Number.isFinite(result.subtotalPkr) &&
+        result.subtotalPkr >= 0
+          ? Number(result.subtotalPkr.toFixed(2))
+          : Number(Math.max(0, subtotalPkr).toFixed(2));
+      const hasValidResultTotal =
+        typeof result.totalPkr === 'number' &&
+        Number.isFinite(result.totalPkr) &&
+        result.totalPkr >= 0;
       const confirmedOrder: OrderConfirmation = {
         ...result,
+        metaCurrency: result.metaCurrency === 'PKR' ? 'PKR' : 'PKR',
         subtotalPkr: confirmedSubtotal,
         deliveryFeePkr: confirmedDeliveryFee,
-        totalPkr:
-          result.totalPkr > 0
-            ? result.totalPkr
-            : confirmedSubtotal + confirmedDeliveryFee,
+        totalPkr: hasValidResultTotal
+          ? Number(result.totalPkr.toFixed(2))
+          : Number(Math.max(0, confirmedSubtotal + confirmedDeliveryFee).toFixed(2)),
       };
       setConfirmedItems(itemsSnapshot);
       setConfirmation(confirmedOrder);

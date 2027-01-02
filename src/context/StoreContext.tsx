@@ -423,12 +423,22 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       );
       const computedDeliveryFee = computeCartDeliveryFee(orderedItems);
       const computedOrderTotal = computedOrderSubtotal + computedDeliveryFee;
-      const purchaseTotalPkr =
-        confirmation.totalPkr > 0 ? confirmation.totalPkr : computedOrderTotal;
+      const toMetaAmount = (val: unknown): number => {
+        const numeric = Number(val);
+        return Number.isFinite(numeric) && numeric > 0 ? Number(numeric.toFixed(2)) : 0;
+      };
+      const hasConfirmedTotal =
+        confirmation.totalPkr !== null &&
+        confirmation.totalPkr !== undefined &&
+        Number.isFinite(Number(confirmation.totalPkr)) &&
+        Number(confirmation.totalPkr) >= 0;
+      const purchaseTotalPkr = toMetaAmount(
+        hasConfirmedTotal ? confirmation.totalPkr : computedOrderTotal
+      );
       const avgUnitPrice =
         totalPiecesOrdered > 0
-          ? Math.round(purchaseTotalPkr / totalPiecesOrdered)
-          : 1500;
+          ? toMetaAmount(purchaseTotalPkr / totalPiecesOrdered)
+          : 0;
 
       const contentIds = Array.from(
         new Set(orderedItems.map((i) => i.productId || i.slug || 'easefinds-order'))
@@ -436,7 +446,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const contents = orderedItems.map((i) => ({
         id: i.productId || i.slug || 'easefinds-order',
         quantity: i.quantity,
-        item_price: i.unitPricePkr,
+        item_price: toMetaAmount(i.unitPricePkr),
       }));
 
       const fallbackEventId =
@@ -453,6 +463,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         quantity: Math.max(1, totalPiecesOrdered),
         unitPricePkr: avgUnitPrice,
         totalPkr: purchaseTotalPkr,
+        currency: confirmation.metaCurrency === 'PKR' ? 'PKR' : 'PKR',
         contents,
       });
 

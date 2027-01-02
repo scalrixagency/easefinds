@@ -62,6 +62,14 @@ export function trackAddToCart(params: {
   });
 }
 
+export const META_PIXEL_CURRENCY = 'PKR' as const;
+
+export function normalizeMetaPurchaseValue(value: number): number {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric) || numeric <= 0) return 0;
+  return Number(numeric.toFixed(2));
+}
+
 export function trackPurchase(params: {
   eventId?: string;
   orderId: string;
@@ -71,21 +79,30 @@ export function trackPurchase(params: {
   quantity: number;
   unitPricePkr: number;
   totalPkr: number;
+  currency?: 'PKR';
   contents?: Array<{ id: string; quantity: number; item_price: number }>;
 }): void {
   const dedupEventId = params.eventId || `purchase_${params.orderId}`;
+  const safeQuantity = Math.max(1, Math.round(Number(params.quantity || 1)));
+  const safeTotalPkr = normalizeMetaPurchaseValue(params.totalPkr);
+  const safeUnitPricePkr = normalizeMetaPurchaseValue(params.unitPricePkr);
+  const resolvedCurrency = params.currency === 'PKR' ? 'PKR' : META_PIXEL_CURRENCY;
   const resolvedContentIds =
     params.contentIds && params.contentIds.length > 0
       ? params.contentIds
       : [params.contentId];
   const resolvedContents =
     params.contents && params.contents.length > 0
-      ? params.contents
+      ? params.contents.map((item) => ({
+          id: item.id,
+          quantity: Math.max(1, Math.round(Number(item.quantity || 1))),
+          item_price: normalizeMetaPurchaseValue(item.item_price),
+        }))
       : [
           {
             id: params.contentId,
-            quantity: params.quantity,
-            item_price: params.unitPricePkr,
+            quantity: safeQuantity,
+            item_price: safeUnitPricePkr,
           },
         ];
 
@@ -97,10 +114,10 @@ export function trackPurchase(params: {
       content_ids: resolvedContentIds,
       content_name: params.contentName,
       content_type: 'product',
-      num_items: params.quantity,
+      num_items: safeQuantity,
       contents: resolvedContents,
-      value: params.totalPkr,
-      currency: 'PKR',
+      value: safeTotalPkr,
+      currency: resolvedCurrency,
     },
     { eventID: dedupEventId }
   );

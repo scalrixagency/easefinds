@@ -1141,7 +1141,9 @@ export function createApiApp(): express.Express {
           metaContents.push({
             id: product.id,
             quantity: linePieces,
-            item_price: Math.round(matchedOffer.pricePkr / matchedOffer.pieces),
+            item_price: Number(
+              Math.max(0, matchedOffer.pricePkr / Math.max(1, matchedOffer.pieces)).toFixed(2)
+            ),
           });
 
           const lineItemSnapshot = {
@@ -1234,6 +1236,24 @@ export function createApiApp(): express.Express {
           const orderReferences = insertedOrders.map((o) => o.order_number);
           const orderReference = orderReferences.join(', ');
           const metaEventId = `purchase_${orderReferences.join('_')}`;
+          const normalizeAmount = (val: unknown): number => {
+            const num = Number(val);
+            return Number.isFinite(num) && num > 0 ? Number(num.toFixed(2)) : 0;
+          };
+          const hasPersistedTotals = insertedOrders.every(
+            (o) =>
+              o.total_pkr !== null &&
+              o.total_pkr !== undefined &&
+              Number.isFinite(Number(o.total_pkr))
+          );
+          const persistedTotalPkr = hasPersistedTotals
+            ? insertedOrders.reduce((sum, o) => sum + Number(o.total_pkr), 0)
+            : grandTotalPkr;
+          const finalizedSubtotalPkr = normalizeAmount(subtotalPkr);
+          const finalizedTotalPkr = normalizeAmount(persistedTotalPkr);
+          const finalizedDeliveryFeePkr = normalizeAmount(
+            Math.max(0, finalizedTotalPkr - finalizedSubtotalPkr)
+          );
 
           try {
             await sendMetaCapiPurchaseEvent({
@@ -1242,7 +1262,8 @@ export function createApiApp(): express.Express {
               productId: orderedProductIds[0] || 'easefinds-order',
               productIds: orderedProductIds,
               productTitle: orderedTitles.join(', ') || 'EaseFinds.pk Order',
-              totalPkr: grandTotalPkr,
+              totalPkr: finalizedTotalPkr,
+              currency: 'PKR',
               totalPieces: totalPiecesOrdered,
               contents: metaContents,
               customer: { fullName, phone, city },
@@ -1256,10 +1277,11 @@ export function createApiApp(): express.Express {
             orderReference,
             orderReferences,
             metaEventId,
+            metaCurrency: 'PKR',
             placedAtIso: insertedOrders[0].created_at,
-            subtotalPkr,
-            deliveryFeePkr: maxDeliveryFeePkr,
-            totalPkr: grandTotalPkr,
+            subtotalPkr: finalizedSubtotalPkr,
+            deliveryFeePkr: finalizedDeliveryFeePkr,
+            totalPkr: finalizedTotalPkr,
             customer: { fullName, phone, city, address },
           });
           return;
@@ -1460,12 +1482,20 @@ export function createApiApp(): express.Express {
       rpcMetaContents.push({
         id: record.product_id || targetUuid || candidateSlug || 'easefinds-order',
         quantity: linePieces,
-        item_price: Math.round(lineSubtotal / linePieces),
+        item_price: Number(Math.max(0, lineSubtotal / Math.max(1, linePieces)).toFixed(2)),
       });
       if (record.created_at) {
         placedAtIso = record.created_at;
       }
     }
+
+    const normalizeAmount = (val: unknown): number => {
+      const num = Number(val);
+      return Number.isFinite(num) && num > 0 ? Number(num.toFixed(2)) : 0;
+    };
+    const finalizedSubtotalPkr = normalizeAmount(rpcSubtotalPkr);
+    const finalizedDeliveryFeePkr = normalizeAmount(rpcDeliveryFeePkr);
+    const finalizedTotalPkr = normalizeAmount(grandTotalPkr);
 
     const orderReference = orderReferences.join(', ');
     const metaEventId = `purchase_${orderReferences.join('_')}`;
@@ -1480,7 +1510,8 @@ export function createApiApp(): express.Express {
           rpcProductTitles.length > 0
             ? rpcProductTitles.join(', ')
             : 'EaseFinds.pk Order',
-        totalPkr: grandTotalPkr,
+        totalPkr: finalizedTotalPkr,
+        currency: 'PKR',
         totalPieces: totalPiecesOrdered,
         contents: rpcMetaContents.length > 0 ? rpcMetaContents : undefined,
         customer: { fullName, phone, city },
@@ -1494,10 +1525,11 @@ export function createApiApp(): express.Express {
       orderReference,
       orderReferences,
       metaEventId,
+      metaCurrency: 'PKR',
       placedAtIso,
-      subtotalPkr: rpcSubtotalPkr,
-      deliveryFeePkr: rpcDeliveryFeePkr,
-      totalPkr: grandTotalPkr,
+      subtotalPkr: finalizedSubtotalPkr,
+      deliveryFeePkr: finalizedDeliveryFeePkr,
+      totalPkr: finalizedTotalPkr,
       customer: {
         fullName,
         phone,

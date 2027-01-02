@@ -128,6 +128,7 @@ export interface OrderConfirmation {
   orderReference: string;
   orderReferences: string[];
   metaEventId?: string;
+  metaCurrency?: 'PKR';
   placedAtIso: string;
   subtotalPkr?: number;
   deliveryFeePkr?: number;

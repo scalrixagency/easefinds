@@ -1,7 +1,9 @@
+import { computeCartDeliveryFee } from '../data/catalog';
 import {
   BLOCKED_DEPLOYMENT_MESSAGE,
   isOrderDeploymentAllowed,
 } from '../lib/deploymentGuard';
+import { normalizeMetaPurchaseValue } from '../lib/metaPixel';
 import {
   getMissingSupabaseClientConfigMessage,
   supabaseClient,
@@ -11,6 +13,13 @@ import type {
   CheckoutFormData,
   OrderConfirmation,
 } from '../types/store';
+
+function parseFiniteNonNegativeAmount(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric) || numeric < 0) return null;
+  return normalizeMetaPurchaseValue(numeric);
+}
 
 export interface CheckoutValidationErrors {
   fullName?: string;
@@ -230,14 +239,18 @@ async function submitOrderViaSupabaseRpc(
   }
 
   const orderReference = orderReferences.join(', ');
+  const finalizedSubtotal = normalizeMetaPurchaseValue(subtotalTotalPkr);
+  const finalizedDeliveryFee = normalizeMetaPurchaseValue(deliveryFeeTotalPkr);
+  const finalizedTotal = normalizeMetaPurchaseValue(grandTotalPkr);
   return {
     orderReference,
     orderReferences,
     metaEventId: `purchase_${orderReferences.join('_')}`,
+    metaCurrency: 'PKR',
     placedAtIso,
-    subtotalPkr: subtotalTotalPkr,
-    deliveryFeePkr: deliveryFeeTotalPkr,
-    totalPkr: grandTotalPkr,
+    subtotalPkr: finalizedSubtotal,
+    deliveryFeePkr: finalizedDeliveryFee,
+    totalPkr: finalizedTotal,
     customer: cleanCustomer,
   };
 }
@@ -295,24 +308,36 @@ export async function submitOrder(
     throw new Error('Order response was incomplete. Please try again.');
   }
 
-  const fallbackTotal = items.reduce(
-    (sum, item) => sum + item.unitPricePkr * item.quantity,
-    0
+  const fallbackSubtotal = normalizeMetaPurchaseValue(
+    items.reduce((sum, item) => sum + item.unitPricePkr * item.quantity, 0)
+  );
+  const fallbackDeliveryFee = normalizeMetaPurchaseValue(computeCartDeliveryFee(items));
+  const fallbackTotal = normalizeMetaPurchaseValue(
+    fallbackSubtotal + fallbackDeliveryFee
   );
   const resolvedReferences = Array.isArray(data.orderReferences)
     ? data.orderReferences
     : [data.orderReference];
+  const parsedSubtotal = parseFiniteNonNegativeAmount(data.subtotalPkr);
+  const parsedDeliveryFee = parseFiniteNonNegativeAmount(data.deliveryFeePkr);
+  const parsedTotal = parseFiniteNonNegativeAmount(data.totalPkr);
+  const resolvedSubtotal = parsedSubtotal !== null ? parsedSubtotal : fallbackSubtotal;
+  const resolvedDeliveryFee =
+    parsedDeliveryFee !== null ? parsedDeliveryFee : fallbackDeliveryFee;
+  const resolvedTotal =
+    parsedTotal !== null
+      ? parsedTotal
+      : normalizeMetaPurchaseValue(resolvedSubtotal + resolvedDeliveryFee || fallbackTotal);
 
   return {
     orderReference: data.orderReference,
     orderReferences: resolvedReferences,
     metaEventId: data.metaEventId || `purchase_${resolvedReferences.join('_')}`,
+    metaCurrency: data.metaCurrency === 'PKR' ? 'PKR' : 'PKR',
     placedAtIso: data.placedAtIso || new Date().toISOString(),
-    subtotalPkr:
-      typeof data.subtotalPkr === 'number' ? data.subtotalPkr : fallbackTotal,
-    deliveryFeePkr:
-      typeof data.deliveryFeePkr === 'number' ? data.deliveryFeePkr : 0,
-    totalPkr: typeof data.totalPkr === 'number' ? data.totalPkr : fallbackTotal,
+    subtotalPkr: resolvedSubtotal,
+    deliveryFeePkr: resolvedDeliveryFee,
+    totalPkr: resolvedTotal,
     customer: {
       fullName: data.customer?.fullName || cleanCustomer.fullName,
       phone: data.customer?.phone || cleanCustomer.phone,
